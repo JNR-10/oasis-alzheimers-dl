@@ -82,3 +82,38 @@ class TestSpreadsheetTargets:
         )
         assert summary["n_sessions_with_targets"] == 1
         assert out.is_file()
+
+    def test_duplicate_spreadsheet_rows_for_a_session_stop_the_build(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Two rows for one session could be a FreeSurfer rerun; picking one silently
+        # could pick the failed one, so the build must refuse instead.
+        manifest = tmp_path / "manifest.csv"
+        pd.DataFrame(
+            [
+                {
+                    "subject_id": "OAS310001",
+                    "session_id": "OAS310001_MR_d0129",
+                    "partition": "train",
+                    "days_from_entry": 129,
+                    "scan_path": "/tmp/x.nii.gz",
+                    "label": 0,
+                    "is_target_visit": True,
+                    "exclusion_reason": "",
+                }
+            ]
+        ).to_csv(manifest, index=False)
+        failed = {**_spreadsheet_row().to_dict(), "FS QC Status": "Failed"}
+        fs_path = tmp_path / "fs.csv"
+        pd.DataFrame([failed, _spreadsheet_row().to_dict()]).to_csv(fs_path, index=False)
+        monkeypatch.setattr(
+            "oasis_dl.preprocessing.freesurfer_table.freesurfer_spreadsheet_path",
+            lambda root: fs_path,
+        )
+
+        with pytest.raises(ValueError, match="more than one row"):
+            build_anatomy_sidecar(
+                manifest_path=manifest,
+                oasis_root=tmp_path,
+                output_path=tmp_path / "anatomy.json",
+            )

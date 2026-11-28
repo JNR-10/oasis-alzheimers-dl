@@ -133,10 +133,13 @@ def build_anatomy_sidecar(
             skipped_missing += 1
             continue
         row = table.loc[session_id]
-        # One spreadsheet row per MR_session is the contract; if duplicates appear,
-        # take the first and keep going rather than crashing the sidecar build.
+        # One spreadsheet row per MR_session is the contract. Two rows could be a
+        # FreeSurfer rerun, and picking one silently could pick the failed run.
         if isinstance(row, pd.DataFrame):
-            row = row.iloc[0]
+            raise ValueError(
+                f"FreeSurfer spreadsheet has more than one row ({len(row)}) for a sampled "
+                "session; resolve the duplicates before building targets"
+            )
         if not _qc_passed(row.get("FS QC Status")):
             skipped_qc += 1
             continue

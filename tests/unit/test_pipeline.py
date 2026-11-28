@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import nibabel as nib
@@ -54,13 +55,12 @@ class TestHdBetInvocation:
         out = tmp_path / "brain.nii.gz"
         seen: list[list[str]] = []
 
-        def fake_run(cmd: list[str], **_kwargs: object):  # type: ignore[no-untyped-def]
+        def fake_run(cmd: list[str], **_kwargs: object) -> object:
             seen.append(cmd)
             # HD-BET 2.x writes the stripped volume to -o.
             dest = Path(cmd[cmd.index("-o") + 1])
             assert str(dest).endswith(".nii.gz")
-            shutil_copy = __import__("shutil").copyfile
-            shutil_copy(raw, dest)
+            shutil.copyfile(raw, dest)
 
             class Proc:
                 returncode = 0
@@ -167,8 +167,8 @@ class TestWithinSubjectRegistration:
         # One head, scanned twice in different positions. The second visit is rotated
         # and shifted relative to the first, which is itself off the template. Carried
         # through the reference's template transform, the second visit must land on
-        # the first. With the two transforms composed in the wrong order this
-        # correlation falls to about 0.95.
+        # the first. In the right order the correlation is about 0.9997; with the two
+        # transforms composed in the wrong order it falls to about 0.986.
         data = _head()
         centre = _shift(-24, -24, -24)
         nib.save(nib.Nifti1Image(data, centre), tmp_path / "template.nii.gz")
@@ -202,7 +202,7 @@ class TestWithinSubjectRegistration:
         assert reference.exists()
         register = next(r for r in second_results if r.stage is Stage.REGISTER)
         assert "subject reference" in register.message
-        assert _correlation(tmp_path / "first_out.nii.gz", tmp_path / "second_out.nii.gz") > 0.99
+        assert _correlation(tmp_path / "first_out.nii.gz", tmp_path / "second_out.nii.gz") > 0.995
 
     def test_missing_reference_fails_the_register_stage(self, tmp_path: Path) -> None:
         raw = _synthetic_brain(tmp_path / "raw.nii.gz")
