@@ -22,10 +22,7 @@ alignment).
 
 ## Registration target
 
-**Accepted 2026-11-27** — see [ADR-0012](../adr/0012-registration-target.md). The default is
-`within_subject_then_template`; the reasoning and pilot numbers below are the record of why.
-
-Two options with different implications for the longitudinal arm:
+Open decision. Two options with different implications for the longitudinal arm:
 
 **Each scan to a common template.** Simple and uniform. Risks absorbing real
 within-subject atrophy into the registration itself — if every scan is warped to the
@@ -62,12 +59,15 @@ between visits, which is exactly the signal the temporal module is trying to rea
 
 ---
 
-## Amendment, 2026-11-27 — registration target accepted from #16 pilot
+## Amendment, 2026-11-28 — registration target proposed, voxel size measured
 
-[ADR-0012](../adr/0012-registration-target.md) records the #16 pilot on on-disk multi-visit
-subjects. **Default:** `within_subject_then_template` — each visit is rigidly aligned to the
-subject's chronologically earliest visit that survived preprocessing on that run, then rigidly
-to the BrainIAC template, then resized to 96³.
+[ADR-0012](../adr/0012-registration-target.md) proposes keeping
+`within_subject_then_template`, and fixes how it works: each subject's first successfully
+preprocessed visit becomes the subject reference, every later visit is rigidly registered to
+it, and each visit reaches the BrainIAC template through the composite transform in a single
+resampling before the resize to 96³. The registration target stays open until the ADR's
+comparison runs on train-partition subjects with HD-BET, and that comparison runs before the
+full preprocessing pass.
 
 Effective voxel spacing after resize is **anisotropic**, measured from the BrainIAC template
 header and 96³ output:
@@ -79,10 +79,6 @@ header and 96³ output:
 | z | 1.6875 |
 
 These values are also set in `configs/data/oasis3_longitudinal.yaml` as `voxel_size_mm`.
-
-**2026-11-28.** The redrawn sample has raw T1w for all 994 sessions. The Otsu-strip pilot is
-accepted for locking the registration default (HD-BET is not on the Mac PATH; production #15
-runs on the cohort GPU with HD-BET). See the ADR amendment of the same date.
 
 ---
 

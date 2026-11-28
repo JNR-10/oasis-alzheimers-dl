@@ -50,8 +50,9 @@ volume_shape: [96, 96, 96]
 # Measured from BrainIAC temp_head.nii.gz (170×206×162 @ 1 mm LAS) resized to 96³ (#15).
 voxel_size_mm: [1.7708333333333333, 2.1458333333333333, 1.6875]
 
-# Locked by ADR-0012 (#16): within-subject rigid alignment, then rigid to BrainIAC template.
-# Independent-to-template risks absorbing the atrophy the temporal module exists to read.
+# Pre-registered default, proposed in ADR-0012 (#16): a subject's visits are aligned to its
+# first visit, then carried to the BrainIAC template together. The ADR's comparison with
+# template-only runs before the full preprocessing pass; it may still switch this.
 registration_target: within_subject_then_template
 intensity_normalization: zscore
 

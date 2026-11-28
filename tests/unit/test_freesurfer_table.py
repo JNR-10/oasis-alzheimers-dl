@@ -16,7 +16,7 @@ from oasis_dl.preprocessing.freesurfer_table import (
 def _spreadsheet_row() -> pd.Series:
     return pd.Series(
         {
-            "MR_session": "OAS30001_MR_d0129",
+            "MR_session": "OAS310001_MR_d0129",
             "FS QC Status": "Passed",
             "IntraCranialVol": 1500000.0,
             "Left-Hippocampus_volume": 4000.0,
@@ -40,16 +40,20 @@ class TestSpreadsheetTargets:
     def test_row_maps_volumes(self) -> None:
         targets = row_to_raw_targets(_spreadsheet_row())
         assert targets["hippocampus_left_mm3"] == 4000.0
-        assert targets["total_ventricular_volume_mm3"] == 12000 + 13000 + 800 + 900 + 1000 + 1100 + 50
+        assert (
+            targets["total_ventricular_volume_mm3"] == 12000 + 13000 + 800 + 900 + 1000 + 1100 + 50
+        )
         assert "csf_to_brain_ratio" in targets
 
-    def test_build_sidecar_from_manifest(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_build_sidecar_from_manifest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         manifest = tmp_path / "manifest.csv"
         pd.DataFrame(
             [
                 {
-                    "subject_id": "OAS30001",
-                    "session_id": "OAS30001_MR_d0129",
+                    "subject_id": "OAS310001",
+                    "session_id": "OAS310001_MR_d0129",
                     "partition": "train",
                     "days_from_entry": 129,
                     "scan_path": "/tmp/x.nii.gz",

@@ -3,7 +3,12 @@
 ``make preprocess``
 
 Failures are recorded in the manifest, not dropped — the count of what preprocessing
-removed is part of the cohort definition (docs/data/cohort-definition.md).
+removed is part of the cohort definition (docs/data/cohort-definition.md). A session
+with no raw scan on disk is recorded as skipped, never left looking preprocessed.
+
+Under ``within_subject_then_template`` (ADR-0012) each subject's first visit that
+preprocesses successfully becomes the subject reference, saved under
+``preprocessed/<subject>/_reference/``, and every later visit is aligned to it.
 """
 
 from __future__ import annotations
@@ -11,8 +16,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Hashable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import hydra
 from omegaconf import DictConfig, OmegaConf
@@ -20,10 +27,12 @@ from omegaconf import DictConfig, OmegaConf
 from oasis_dl import __version__ as package_version
 from oasis_dl.cli import CONFIG_PATH
 from oasis_dl.data.manifest import patch_manifest_rows, read_manifest
+from oasis_dl.data.oasis3 import raw_t1w_path
 from oasis_dl.preprocessing.pipeline import (
     PIPELINE_VERSION,
     PreprocessingConfig,
     StageResult,
+    SubjectReference,
     effective_voxel_size_mm,
     preprocess_session,
     resolve_template_path,
@@ -37,15 +46,13 @@ def _yaml_voxel_size(cfg: DictConfig) -> tuple[float, float, float] | None:
     raw = cfg.data.voxel_size_mm
     if OmegaConf.is_missing(cfg.data, "voxel_size_mm") or raw == "_tbd_":
         return None
-    return tuple(float(x) for x in raw)
+    x, y, z = (float(v) for v in raw)
+    return (x, y, z)
 
 
-def _raw_input_path(oasis_root: Path, session_id: str) -> Path | None:
-    scan_dir = oasis_root / "oasis3_download" / "scans" / session_id
-    if not scan_dir.is_dir():
-        return None
-    hits = sorted(scan_dir.rglob("*T1w.nii.gz"))
-    return hits[0] if hits else None
+def _volume_shape(cfg: DictConfig) -> tuple[int, int, int]:
+    x, y, z = (int(v) for v in cfg.data.volume_shape)
+    return (x, y, z)
 
 
 def _preprocessed_output(oasis_root: Path, subject_id: str, session_id: str) -> Path:
@@ -80,14 +87,12 @@ def main(cfg: DictConfig) -> None:
             "Production #15 must unset this and use HD-BET."
         )
     template = resolve_template_path(PreprocessingConfig())
-    voxel_size = _yaml_voxel_size(cfg) or effective_voxel_size_mm(
-        template, tuple(int(x) for x in cfg.data.volume_shape)
-    )
+    voxel_size = _yaml_voxel_size(cfg) or effective_voxel_size_mm(template, _volume_shape(cfg))
     log.info("effective voxel_size_mm: %s", voxel_size)
     log.info("pipeline_version: %s (package %s)", PIPELINE_VERSION, package_version)
 
     pre_cfg = PreprocessingConfig(
-        volume_shape=tuple(int(x) for x in cfg.data.volume_shape),
+        volume_shape=_volume_shape(cfg),
         voxel_size_mm=voxel_size,
         registration_target=str(cfg.data.registration_target),
         template_path=template,
@@ -96,20 +101,23 @@ def main(cfg: DictConfig) -> None:
 
     manifest = read_manifest(manifest_path)
     run_dir = (
-        root / "manifests" / "preprocess_runs" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        root
+        / "manifests"
+        / "preprocess_runs"
+        / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     )
     run_dir.mkdir(parents=True, exist_ok=True)
     stage_log_path = run_dir / "stage_results.jsonl"
     summary_path = run_dir / "summary.json"
 
-    by_subject: dict[str, list[dict[str, object]]] = {}
+    by_subject: dict[str, list[dict[Hashable, Any]]] = {}
     for record in manifest.to_dict(orient="records"):
         if str(record.get("exclusion_reason", "")) == "sampled_out":
             continue
         sid = str(record["subject_id"])
         by_subject.setdefault(sid, []).append(record)
 
-    updates: dict[str, dict[str, object]] = {}
+    updates: dict[str, dict[str, str]] = {}
     succeeded_sessions: list[str] = []
     failed_sessions: list[str] = []
     outputs_by_session: dict[str, Path] = {}
@@ -118,19 +126,27 @@ def main(cfg: DictConfig) -> None:
     with stage_log_path.open("w", encoding="utf-8") as stage_log:
         for subject_id, rows in sorted(by_subject.items()):
             rows_sorted = sorted(rows, key=lambda r: int(r["days_from_entry"]))
-            reference: Path | None = None
+            within_subject = pre_cfg.registration_target == "within_subject_then_template"
+            reference = SubjectReference.in_directory(
+                root / "preprocessed" / subject_id / "_reference"
+            )
+            have_reference = False
             for record in rows_sorted:
                 session_id = str(record["session_id"])
-                raw = _raw_input_path(root, session_id)
+                raw = raw_t1w_path(root, session_id)
                 if raw is None:
                     skipped += 1
+                    updates[session_id] = {"exclusion_reason": "preprocessing_skipped:no_raw_scan"}
                     continue
                 out = _preprocessed_output(root, subject_id, session_id)
                 results = preprocess_session(
                     raw,
                     out,
                     pre_cfg,
-                    within_subject_reference=reference,
+                    within_subject_reference=reference
+                    if within_subject and have_reference
+                    else None,
+                    save_reference_to=reference if within_subject and not have_reference else None,
                 )
                 stage_log.write(
                     json.dumps(
@@ -167,8 +183,7 @@ def main(cfg: DictConfig) -> None:
                     "exclusion_reason": "",
                     "scan_path": str(out),
                 }
-                if pre_cfg.registration_target == "within_subject_then_template":
-                    reference = out
+                have_reference = True
 
     if updates:
         patch_manifest_rows(manifest_path, updates)
@@ -203,8 +218,7 @@ def main(cfg: DictConfig) -> None:
     }
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     log.info(
-        "preprocess complete: %d succeeded, %d failed, %d skipped (no raw on disk); "
-        "run dir %s",
+        "preprocess complete: %d succeeded, %d failed, %d skipped (no raw on disk); run dir %s",
         processed,
         failed,
         skipped,

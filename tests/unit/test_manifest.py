@@ -7,7 +7,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from oasis_dl.data.manifest import COLUMNS, read_manifest, write_manifest
+from oasis_dl.data.manifest import COLUMNS, patch_manifest_rows, read_manifest, write_manifest
 
 
 def _frame(**overrides: object) -> pd.DataFrame:
@@ -73,3 +73,32 @@ class TestReadManifest:
         pd.DataFrame({"subject_id": ["S1"]}).to_csv(path, index=False)
         with pytest.raises(ValueError, match="missing columns"):
             read_manifest(path)
+
+
+class TestPatchManifestRows:
+    def test_records_an_outcome_in_a_column_that_was_all_empty(self, tmp_path: Path) -> None:
+        path = tmp_path / "cohort.csv"
+        write_manifest(_frame(), path)
+
+        patch_manifest_rows(
+            path, {"S1_d0000": {"exclusion_reason": "preprocessing_failed:register"}}
+        )
+
+        assert read_manifest(path)["exclusion_reason"].tolist() == ["preprocessing_failed:register"]
+
+    def test_backup_keeps_the_frozen_manifest_across_runs(self, tmp_path: Path) -> None:
+        path = tmp_path / "cohort.csv"
+        write_manifest(_frame(), path)
+        frozen = path.read_bytes()
+
+        patch_manifest_rows(path, {"S1_d0000": {"scan_path": "/first/run.nii.gz"}})
+        patch_manifest_rows(path, {"S1_d0000": {"scan_path": "/second/run.nii.gz"}})
+
+        assert path.with_suffix(".csv.bak").read_bytes() == frozen
+        assert read_manifest(path)["scan_path"].tolist() == ["/second/run.nii.gz"]
+
+    def test_refuses_a_column_outside_the_schema(self, tmp_path: Path) -> None:
+        path = tmp_path / "cohort.csv"
+        write_manifest(_frame(), path)
+        with pytest.raises(KeyError):
+            patch_manifest_rows(path, {"S1_d0000": {"scanpath": "/typo.nii.gz"}})

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 date: 2026-11-27
 ---
 
@@ -10,60 +10,63 @@ Issue [#16](https://github.com/JNR-10/oasis-alzheimers-dl/issues/16) asked wheth
 should go to that template independently, or whether a subject's visits should be aligned to
 one another first.
 
-## Decision
+## Proposal
 
-**Default `registration_target` stays `within_subject_then_template`.** Visits are rigidly
-aligned to the subject's earliest on-disk visit in chronological order, then rigidly aligned
-to the BrainIAC template (`temp_head.nii.gz`, 170×206×162, 1 mm LAS), then resized to 96³.
+**Default `registration_target`: `within_subject_then_template`.** It is the pre-registered
+preference in [`preprocessing.md`](../protocol/preprocessing.md): aligning a subject's visits
+to one another directly should leave less misalignment between them than aligning each to the
+template on its own, and misalignment between visits is noise the temporal module would have
+to see past. This ADR stays `proposed` until the measurement below is made.
 
-## Measurement (pilot on on-disk multi-visit subjects)
+How it works: the subject's first visit that preprocesses successfully becomes the **subject
+reference**. It is rigidly registered to the BrainIAC template (`temp_head.nii.gz`,
+170×206×162, 1 mm LAS), and its brain-extracted image and template transform are saved. Every
+later visit is rigidly registered to that reference image, and then carried onto the template
+grid through the composite of the two transforms, in a single resampling. All of a subject's
+visits therefore share one alignment to the template. The volume is then resized to 96³.
 
-The comparison ran on the four subjects named in #16 that were planned for the pilot. Raw T1w
-was present for three of them; OAS30013 had no on-disk visits at measurement time.
+## Measurement
 
-**Metric.** For each subject with at least two visits, preprocess earliest and latest visits
-under both registration arms (all other stages identical per ADR-0011). Report the mean
-absolute voxel intensity difference between the two registered 96³ volumes, masked to voxels
-positive in both visits. Higher values mean more within-subject intensity change survived
-registration — the signal the longitudinal arm needs.
+**Metric.** For each subject, preprocess every visit under both arms (all other stages
+identical, per ADR-0011) and take the mean absolute voxel difference between the earliest and
+latest preprocessed volumes, over voxels non-zero in both. Rigid registration cannot remove
+atrophy, so the real change between two visits is the same under both arms; what differs is
+residual misalignment. **Lower is better.** Both arms are scored on the same visits.
 
-**Local environment caveat.** HD-BET was not on `PATH` for this pilot; brain extraction used
-the dev-only otsu fallback (`OASIS_ALLOW_DEV_SKULL_STRIP=1`). Production cohort preprocessing
-must not use that path; it is recorded here so the pilot is not mistaken for a validated QC run.
+**Rule.** Keep `within_subject_then_template` if its pooled mean is at most 1% above
+template-only (a tie keeps the pre-registered default); otherwise switch to `template`.
+`python -m oasis_dl.cli.compare_registration` applies the rule and writes
+`${OASIS_ROOT}/manifests/registration_study/registration_comparison.json` (gitignored).
 
-| Subject | On-disk T1w visits | MAE template-only | MAE within-subject → template |
-|---|---:|---:|---:|
-| OAS30013 | 0 | _n/a_ | _n/a_ |
-| OAS30072 | 2 | 0.329 | 0.996 |
-| OAS30073 | 3 | 1.003 | 1.129 |
-| OAS30080 | 2 | _n/a_ (pilot run incomplete) | _n/a_ |
+**Subjects.** Multi-visit subjects from the **train partition only**, so the choice never looks
+at validation or test subjects. They are listed one per line in
+`${OASIS_ROOT}/manifests/registration_study/subjects.txt`, outside git.
 
-**Pooled mean over subjects with both arms (OAS30072, OAS30073):** template-only **0.666**,
-within-subject → template **1.063**. Within-subject alignment preserved more inter-visit
-difference on this measure.
+**Brain extraction.** HD-BET, as in production. The dev threshold strip
+(`OASIS_ALLOW_DEV_SKULL_STRIP=1`) is not a valid basis for this decision.
 
-The pilot is incomplete for OAS30080 and absent for OAS30013, so the margin is directional
-rather than definitive. It supports — and does not overturn — the pre-registered preference for
-within-subject-then-template when the empirical tie-break rule is applied (weak/tied → keep
-within-subject).
+| | Value |
+|---|---|
+| Subjects compared | _tbd_ |
+| Pooled mean, template-only | _tbd_ |
+| Pooled mean, within-subject → template | _tbd_ |
+| Outcome | _tbd_ |
 
-**Recorded artifact:** `${OASIS_ROOT}/manifests/registration_study/registration_comparison.json`
-(gitignored).
+### First pilot, not used, 2026-11-27
 
-## Amendment, 2026-11-28 — accept pilot; HD-BET confirm on cohort GPU
-
-The redrawn ADR-0010 sample now has raw T1w on disk for all 994 sessions. Re-running the
-registration comparison on this Mac with production HD-BET is not available (`hd-bet` is not
-on PATH here; the cohort pass is planned on Niru's RTX 4070). The Otsu-strip pilot above is
-therefore accepted as the empirical record for locking `registration_target` before #15, with
-the same caveats already stated.
-
-If a HD-BET re-run on the cohort machine reverses the pooled MAE ordering, amend this ADR
-before treating the full preprocess as authoritative — do not silently switch the default.
+A first pilot ran on two subjects with the dev threshold strip and gave template-only 0.666
+and within-subject → template 1.063. Under the rule above that favours template-only, but the
+within-subject arm was implemented wrongly at the time: each later visit was registered to the
+earliest visit's finished, z-scored 96³ volume, and the result was then registered to the
+template again from scratch, which discarded the visit-to-visit alignment and resampled the
+volume three times. The pilot therefore says nothing about either method and is recorded only so it is not
+mistaken for evidence.
 
 ## Consequences
 
-- `configs/data/oasis3_longitudinal.yaml` keeps `registration_target: within_subject_then_template`.
-- `oasis_dl.cli.preprocess` passes the earliest successfully preprocessed visit as the within-subject
-  reference when chaining subjects' sessions.
-- Production #15 must use HD-BET (not the dev Otsu fallback).
+- `configs/data/oasis3_longitudinal.yaml` keeps `registration_target:
+  within_subject_then_template` while this ADR is proposed.
+- The measurement runs **before** the full preprocessing pass (#15), because the choice changes
+  every preprocessed volume. If it favours `template`, the config and this ADR change first.
+- `oasis_dl.cli.preprocess` saves each subject's reference under
+  `${OASIS_ROOT}/preprocessed/<subject>/_reference/`.

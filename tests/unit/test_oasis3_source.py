@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 
 from oasis_dl.data.cohort import InclusionRules, build_sequences, build_visits
-from oasis_dl.data.oasis3 import Oasis3CohortSource, Oasis3SourceConfig
+from oasis_dl.data.oasis3 import Oasis3CohortSource, Oasis3SourceConfig, raw_t1w_path
 from oasis_dl.types import Label, SubjectId
 
 _MR_CSV_REL = (
@@ -210,3 +210,22 @@ class TestSourceProtocol:
     def test_scan_path_raises_for_unknown_session(self, source: Oasis3CohortSource) -> None:
         with pytest.raises(KeyError):
             source.scan_path(SubjectId("OAS99999"), "nope")
+
+
+class TestRawT1wPath:
+    def _touch(self, root: Path, relative: str) -> Path:
+        path = root / "oasis3_download" / "scans" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        return path
+
+    def test_picks_the_lowest_run_like_the_cohort_builder(self, tmp_path: Path) -> None:
+        # Path order alone would pick anat1's run-02.
+        self._touch(tmp_path, "S1_MR_d0010/anat1/sub-S1_ses-d0010_run-02_T1w.nii.gz")
+        lowest = self._touch(tmp_path, "S1_MR_d0010/anat2/sub-S1_ses-d0010_run-01_T1w.nii.gz")
+        assert raw_t1w_path(tmp_path, "S1_MR_d0010") == lowest
+
+    def test_none_when_the_session_has_no_scan(self, tmp_path: Path) -> None:
+        assert raw_t1w_path(tmp_path, "S1_MR_d0010") is None
+        self._touch(tmp_path, "S1_MR_d0010/anat1/sub-S1_ses-d0010_run-01_T1w.json")
+        assert raw_t1w_path(tmp_path, "S1_MR_d0010") is None

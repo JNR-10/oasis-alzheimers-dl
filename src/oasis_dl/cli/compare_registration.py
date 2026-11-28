@@ -1,4 +1,10 @@
-"""Compare registration strategies for #16 / ADR-0012."""
+"""Compare registration strategies for #16 / ADR-0012.
+
+The subjects to compare are listed one per line in
+``${OASIS_ROOT}/manifests/registration_study/subjects.txt``, a local file, so that no
+subject identifier enters git. Choose them from the train partition only, so the
+choice of registration never looks at validation or test subjects.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +17,7 @@ import hydra
 from omegaconf import DictConfig
 
 from oasis_dl.cli import CONFIG_PATH
+from oasis_dl.data.oasis3 import raw_t1w_path
 from oasis_dl.preprocessing.pipeline import (
     PreprocessingConfig,
     effective_voxel_size_mm,
@@ -20,7 +27,14 @@ from oasis_dl.preprocessing.registration_study import compare_registration_strat
 
 log = logging.getLogger(__name__)
 
-_MULTI_VISIT_SUBJECTS = ("OAS30013", "OAS30072", "OAS30073", "OAS30080")
+
+def _read_subjects(path: Path) -> list[str]:
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"no subject list at {path}; write one train-partition subject id per line"
+        )
+    subjects = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+    return [s for s in subjects if s and not s.startswith("#")]
 
 
 @hydra.main(version_base=None, config_path=CONFIG_PATH, config_name="config")
@@ -31,23 +45,22 @@ def main(cfg: DictConfig) -> None:
 
     allow_dev = os.environ.get("OASIS_ALLOW_DEV_SKULL_STRIP", "0") == "1"
     template = resolve_template_path(PreprocessingConfig())
+    x, y, z = (int(v) for v in cfg.data.volume_shape)
     pre_cfg = PreprocessingConfig(
-        volume_shape=tuple(int(x) for x in cfg.data.volume_shape),
+        volume_shape=(x, y, z),
         template_path=template,
         allow_dev_skull_strip=allow_dev,
         registration_iterations=40,
     )
     out_root = oasis_root / "manifests" / "registration_study"
     results = []
-    for subject in _MULTI_VISIT_SUBJECTS:
-        hits = sorted(
-            (oasis_root / "oasis3_download" / "scans").glob(f"{subject}_MR_d*/*/*T1w.nii.gz")
-        )
-        by_session: dict[str, list[Path]] = {}
-        for path in hits:
-            session = path.parent.parent.name
-            by_session.setdefault(session, []).append(path)
-        scans = [sorted(paths)[0] for paths in by_session.values()]
+    for subject in _read_subjects(out_root / "subjects.txt"):
+        session_dirs = sorted((oasis_root / "oasis3_download" / "scans").glob(f"{subject}_MR_d*"))
+        scans = [
+            scan
+            for scan in (raw_t1w_path(oasis_root, d.name) for d in session_dirs)
+            if scan is not None
+        ]
         comparison = compare_registration_strategies(
             subject_id=subject,
             raw_scan_paths=scans,
@@ -63,12 +76,11 @@ def main(cfg: DictConfig) -> None:
     ]
     mean_tpl = sum(tpl_scores) / len(tpl_scores) if tpl_scores else None
     mean_within = sum(within_scores) / len(within_scores) if within_scores else None
-    default = "within_subject_then_template"
+    # Lower is better (residual misalignment). A tie or a near-tie keeps the
+    # pre-registered within-subject default.
+    default: str | None = None
     if mean_tpl is not None and mean_within is not None:
-        if mean_within <= mean_tpl * 1.01 or mean_tpl > mean_within:
-            default = "within_subject_then_template"
-        else:
-            default = "template"
+        default = "within_subject_then_template" if mean_within <= mean_tpl * 1.01 else "template"
 
     report = {
         "subjects": [r.__dict__ for r in results],
@@ -76,7 +88,7 @@ def main(cfg: DictConfig) -> None:
         "mean_longitudinal_mae_within_subject": mean_within,
         "recommended_default": default,
         "voxel_size_mm_measured": effective_voxel_size_mm(template, pre_cfg.volume_shape),
-        "hd_bet_used": not allow_dev,
+        "dev_skull_strip_allowed": allow_dev,
     }
     report_path = out_root / "registration_comparison.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)

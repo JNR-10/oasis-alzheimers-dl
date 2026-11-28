@@ -30,7 +30,7 @@ def visits_from_manifest(
         reason = str(record.get("exclusion_reason", "") or "")
         if in_sample_only and reason == "sampled_out":
             continue
-        if reason.startswith("preprocessing_failed"):
+        if reason.startswith(("preprocessing_failed", "preprocessing_skipped")):
             continue
         raw_label = record.get("label", "")
         label = None

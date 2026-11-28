@@ -1,7 +1,9 @@
 """The seven-stage MRI preprocessing pipeline of docs/protocol/preprocessing.md.
 
 Runs over the sampled subjects only (ADR-0010). Stage order follows ADR-0011: orient,
-N4, HD-BET, rigid registration to the BrainIAC template, resize to 96³, z-score.
+N4, HD-BET, rigid registration to the BrainIAC template, resize to 96³, z-score. Under
+``within_subject_then_template`` (ADR-0012, proposed) a subject's later visits reach the
+template through its first visit; see :class:`SubjectReference`.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import cast
 
 import nibabel as nib
 import numpy as np
@@ -32,6 +35,12 @@ PIPELINE_VERSION = "0.1.0+adr0011"
 """Recorded with every preprocess run and result (issue #15 acceptance)."""
 
 _LAS = axcodes2ornt(("L", "A", "S"))
+_REGISTRATION_TARGETS = frozenset({"template", "within_subject_then_template"})
+
+
+def load_nifti(path: Path) -> nib.Nifti1Image:
+    """``nib.load`` typed as the NIfTI image every stage reads and writes."""
+    return cast("nib.Nifti1Image", nib.load(path))
 
 
 class Stage(str, Enum):
@@ -62,6 +71,31 @@ class PreprocessingConfig:
     registration_iterations: int = 80
 
 
+@dataclass(frozen=True)
+class SubjectReference:
+    """The visit a subject's later visits are aligned to (ADR-0012).
+
+    Saved when the subject's first visit is preprocessed under
+    ``within_subject_then_template`` and reused for every later visit, so all of a
+    subject's visits share one alignment to the template.
+
+    Attributes:
+        brain_path: That visit after brain extraction, on its own native grid.
+        transform_path: Its rigid transform from template space to its own space, as
+            SimpleITK writes it.
+    """
+
+    brain_path: Path
+    transform_path: Path
+
+    @classmethod
+    def in_directory(cls, directory: Path) -> SubjectReference:
+        return cls(directory / "brain.nii.gz", directory / "to_template.tfm")
+
+    def exists(self) -> bool:
+        return self.brain_path.is_file() and self.transform_path.is_file()
+
+
 @dataclass
 class StageResult:
     """What one stage did to one session."""
@@ -81,11 +115,7 @@ def resolve_template_path(config: PreprocessingConfig) -> Path:
         env = os.environ.get("BRAINIAC_TEMPLATE", "")
         if not env:
             root = os.environ.get("OASIS_ROOT", "")
-            path = (
-                Path(root) / "templates" / "brainiac_temp_head.nii.gz"
-                if root
-                else Path()
-            )
+            path = Path(root) / "templates" / "brainiac_temp_head.nii.gz" if root else Path()
         else:
             path = Path(env)
     if not path.is_file():
@@ -101,10 +131,11 @@ def effective_voxel_size_mm(
     output_shape: tuple[int, int, int] = (96, 96, 96),
 ) -> tuple[float, float, float]:
     """Anisotropic spacing after resize to ``output_shape`` (ADR-0011 / #15)."""
-    header = nib.load(template_path)
-    zooms = header.header.get_zooms()[:3]
-    shape = header.shape[:3]
-    return tuple(float(z * s / o) for z, s, o in zip(zooms, shape, output_shape, strict=True))
+    template = load_nifti(template_path)
+    zooms = template.header.get_zooms()[:3]
+    shape = template.shape[:3]
+    x, y, z = (float(m * s / o) for m, s, o in zip(zooms, shape, output_shape, strict=True))
+    return (x, y, z)
 
 
 def preprocess_session(
@@ -112,18 +143,41 @@ def preprocess_session(
     output_path: Path,
     config: PreprocessingConfig,
     *,
-    within_subject_reference: Path | None = None,
+    within_subject_reference: SubjectReference | None = None,
+    save_reference_to: SubjectReference | None = None,
 ) -> list[StageResult]:
     """Run every stage over one scan.
 
+    Under ``within_subject_then_template`` a subject's first visit is registered to the
+    template and saved as the reference (``save_reference_to``). Every later visit is
+    registered to that reference and then carried to the template through the
+    reference's own transform, in one resampling, so the alignment between a subject's
+    visits is exactly the one measured between them. Under ``template`` each visit is
+    registered to the template on its own and both arguments must be omitted.
+
     Args:
-        within_subject_reference: For ``within_subject_then_template``, the path to
-            register against before the template step (typically the subject's earliest
-            visit). Ignored when ``registration_target`` is ``template``.
+        within_subject_reference: The subject's reference visit, for later visits.
+        save_reference_to: Where to save this visit as the subject's reference.
 
     Returns:
         One result per stage attempted. Stops at the first failure.
+
+    Raises:
+        ValueError: If both reference arguments are given, if either is given under
+            ``template``, or if ``registration_target`` is unknown.
     """
+    if config.registration_target not in _REGISTRATION_TARGETS:
+        raise ValueError(
+            f"unknown registration_target {config.registration_target!r}; "
+            f"expected one of {sorted(_REGISTRATION_TARGETS)}"
+        )
+    if within_subject_reference is not None and save_reference_to is not None:
+        raise ValueError("a visit either uses the subject reference or becomes it, not both")
+    if config.registration_target == "template" and (
+        within_subject_reference is not None or save_reference_to is not None
+    ):
+        raise ValueError("registration_target 'template' takes no subject reference")
+
     results: list[StageResult] = []
     if not scan_path.is_file():
         results.append(
@@ -197,6 +251,7 @@ def preprocess_session(
                     config,
                     template_path=template_path,
                     within_subject_reference=within_subject_reference,
+                    save_reference_to=save_reference_to,
                 )
             elif stage is Stage.BIAS_CORRECT:
                 result = _stage_n4(current, out)
@@ -219,7 +274,7 @@ def preprocess_session(
 
 def _stage_orient(input_path: Path, output_path: Path) -> StageResult:
     try:
-        img = nib.load(input_path)
+        img = load_nifti(input_path)
         orig = io_orientation(img.affine)
         xform = ornt_transform(orig, _LAS)
         data = apply_orientation(img.get_fdata(dtype=np.float32), xform)
@@ -312,7 +367,7 @@ def _run_hd_bet(input_path: Path, output_path: Path) -> StageResult:
 
 def _run_otsu_strip(input_path: Path, output_path: Path) -> StageResult:
     try:
-        img = nib.load(input_path)
+        img = load_nifti(input_path)
         data = img.get_fdata(dtype=np.float32)
         nonzero = data[data > 0]
         if nonzero.size == 0:
@@ -348,9 +403,7 @@ def _stage_brain_extract(
         result = _run_hd_bet(input_path, output_path)
         if result.succeeded or not config.allow_dev_skull_strip:
             return result
-        log.warning(
-            "HD-BET failed or missing; allow_dev_skull_strip=True — using otsu strip"
-        )
+        log.warning("HD-BET failed or missing; allow_dev_skull_strip=True — using otsu strip")
     if config.allow_dev_skull_strip or config.brain_extraction == "otsu":
         return _run_otsu_strip(input_path, output_path)
     return StageResult(
@@ -360,15 +413,13 @@ def _stage_brain_extract(
     )
 
 
-def _rigid_register(
-    fixed_path: Path,
-    moving_path: Path,
-    output_path: Path,
+def _rigid_transform(
+    fixed: sitk.Image,
+    moving: sitk.Image,
     *,
-    iterations: int = 80,
-) -> None:
-    fixed = sitk.ReadImage(str(fixed_path), sitk.sitkFloat32)
-    moving = sitk.ReadImage(str(moving_path), sitk.sitkFloat32)
+    iterations: int,
+) -> sitk.Transform:
+    """Rigid transform from ``fixed`` space to ``moving`` space (SimpleITK convention)."""
     reg = sitk.ImageRegistrationMethod()
     reg.SetMetricAsMattesMutualInformation(32)
     reg.SetOptimizerAsRegularStepGradientDescent(1.0, 1e-6, iterations)
@@ -380,16 +431,7 @@ def _rigid_register(
         sitk.CenteredTransformInitializerFilter.GEOMETRY,
     )
     reg.SetInitialTransform(initial, inPlace=False)
-    transform = reg.Execute(fixed, moving)
-    resampled = sitk.Resample(
-        moving,
-        fixed,
-        transform,
-        sitk.sitkLinear,
-        0.0,
-        moving.GetPixelID(),
-    )
-    sitk.WriteImage(resampled, str(output_path))
+    return reg.Execute(fixed, moving)
 
 
 def _stage_register(
@@ -398,31 +440,53 @@ def _stage_register(
     config: PreprocessingConfig,
     *,
     template_path: Path,
-    within_subject_reference: Path | None,
+    within_subject_reference: SubjectReference | None,
+    save_reference_to: SubjectReference | None,
 ) -> StageResult:
+    """Rigidly register one brain-extracted visit onto the template grid.
+
+    Every visit is resampled exactly once. A later visit under
+    ``within_subject_then_template`` is resampled through the composite
+    ``visit <- reference <- template``: SimpleITK applies the transform added last
+    first, so the reference's template transform goes in last.
+    """
     try:
-        moving = input_path
-        if (
-            config.registration_target == "within_subject_then_template"
-            and within_subject_reference is not None
-            and within_subject_reference.is_file()
-            and within_subject_reference != input_path
-        ):
-            interim = output_path.with_name(output_path.stem + "_within.nii.gz")
-            _rigid_register(
-                within_subject_reference,
-                moving,
-                interim,
-                iterations=config.registration_iterations,
+        template = sitk.ReadImage(str(template_path), sitk.sitkFloat32)
+        moving = sitk.ReadImage(str(input_path), sitk.sitkFloat32)
+        transform: sitk.Transform
+        if within_subject_reference is not None:
+            if not within_subject_reference.exists():
+                return StageResult(
+                    stage=Stage.REGISTER,
+                    succeeded=False,
+                    message=f"subject reference missing: {within_subject_reference}",
+                )
+            reference = sitk.ReadImage(str(within_subject_reference.brain_path), sitk.sitkFloat32)
+            to_visit = _rigid_transform(
+                reference, moving, iterations=config.registration_iterations
             )
-            moving = interim
-        _rigid_register(
-            template_path,
-            moving,
-            output_path,
-            iterations=config.registration_iterations,
+            composite = sitk.CompositeTransform(3)
+            composite.AddTransform(to_visit)
+            composite.AddTransform(sitk.ReadTransform(str(within_subject_reference.transform_path)))
+            transform = composite
+            message = "registered to subject reference, then to template"
+        else:
+            transform = _rigid_transform(
+                template, moving, iterations=config.registration_iterations
+            )
+            message = "registered to template"
+        resampled = sitk.Resample(
+            moving, template, transform, sitk.sitkLinear, 0.0, sitk.sitkFloat32
         )
-        return StageResult(stage=Stage.REGISTER, succeeded=True, output_path=output_path)
+        sitk.WriteImage(resampled, str(output_path))
+        if save_reference_to is not None:
+            save_reference_to.brain_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(input_path, save_reference_to.brain_path)
+            sitk.WriteTransform(transform, str(save_reference_to.transform_path))
+            message += "; saved as subject reference"
+        return StageResult(
+            stage=Stage.REGISTER, succeeded=True, output_path=output_path, message=message
+        )
     except Exception as exc:
         return StageResult(stage=Stage.REGISTER, succeeded=False, message=str(exc))
 
@@ -435,7 +499,7 @@ def _stage_resample_crop(
     template_path: Path,
 ) -> StageResult:
     try:
-        img = nib.load(input_path)
+        img = load_nifti(input_path)
         data = img.get_fdata(dtype=np.float32)
         target = config.volume_shape
         factors = [t / s for t, s in zip(target, data.shape, strict=True)]
@@ -469,7 +533,7 @@ def _stage_normalize(
             message=f"unsupported normalization {config.intensity_normalization}",
         )
     try:
-        img = nib.load(input_path)
+        img = load_nifti(input_path)
         data = img.get_fdata(dtype=np.float32)
         mask = data != 0
         if not mask.any():

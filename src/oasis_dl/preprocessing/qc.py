@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import nibabel as nib
 import numpy as np
+
+from oasis_dl.preprocessing.pipeline import load_nifti
 
 
 def write_orthographic_montage(
@@ -24,7 +25,7 @@ def write_orthographic_montage(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    img = nib.load(volume_path)
+    img = load_nifti(volume_path)
     data = np.asanyarray(img.dataobj, dtype=np.float32)
     if data.ndim != 3:
         raise ValueError(f"expected 3D volume, got shape {data.shape}")

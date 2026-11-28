@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 
 from oasis_dl.preprocessing.anatomy import CANDIDATE_TARGETS, normalize_targets
-from oasis_dl.types import Label, SessionId
+from oasis_dl.types import Label, SessionId, Visit
 
 _FREESURFER_CSV = (
     "OASIS3_data_files_full_set/scans/FS-Freesurfer_output/resources/csv/files/"
@@ -70,7 +70,7 @@ def row_to_raw_targets(row: pd.Series) -> dict[str, float]:
             continue
         built[name] = value
 
-    parts = []
+    parts: list[float] = []
     for column in _VENTRICLE_PARTS:
         if column not in row.index or pd.isna(row[column]):
             parts = []
@@ -228,20 +228,20 @@ def load_anatomy_sidecar(path: Path) -> dict[SessionId, dict[str, float]]:
     """Read a sidecar produced by :func:`build_anatomy_sidecar`."""
     payload = json.loads(path.read_text(encoding="utf-8"))
     raw = payload.get("targets_by_session", {})
-    return {SessionId(key): {str(k): float(v) for k, v in value.items()} for key, value in raw.items()}
+    return {
+        SessionId(key): {str(k): float(v) for k, v in value.items()} for key, value in raw.items()
+    }
 
 
 def attach_anatomy_to_visits(
-    visits: list,
+    visits: list[Visit],
     sidecar: dict[SessionId, dict[str, float]],
-):
+) -> list[Visit]:
     """Return new :class:`~oasis_dl.types.Visit` objects with ``anatomy_targets`` set."""
     from dataclasses import replace
 
     out = []
     for visit in visits:
         targets = sidecar.get(visit.session_id)
-        out.append(
-            replace(visit, anatomy_targets=targets if targets else visit.anatomy_targets)
-        )
+        out.append(replace(visit, anatomy_targets=targets if targets else visit.anatomy_targets))
     return out

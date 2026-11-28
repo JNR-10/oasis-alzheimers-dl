@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import cast
 
 import hydra
 from omegaconf import DictConfig
@@ -30,8 +31,11 @@ def main(cfg: DictConfig) -> None:
     )
     log.info("anatomy sidecar: %s", summary["output_path"])
     log.info("sessions with targets: %d", summary["n_sessions_with_targets"])
-    sanity = summary["sanity_check"]
-    log.info("sanity directions_match_predecessor_trend: %s", sanity["directions_match_predecessor_trend"])
+    sanity = cast("dict[str, object]", summary["sanity_check"])
+    log.info(
+        "sanity directions_match_predecessor_trend: %s",
+        sanity["directions_match_predecessor_trend"],
+    )
 
 
 if __name__ == "__main__":
