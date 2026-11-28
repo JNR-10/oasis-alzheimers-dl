@@ -17,6 +17,7 @@ trade-off. Everything else is just the obvious thing and needs no record.
 | [0009](0009-anatomy-targets-from-oasis3-freesurfer.md) | Anatomy targets come from OASIS-3's shipped FreeSurfer outputs | accepted |
 | [0010](0010-subsampled-cohort-and-reduced-resolution.md) | Subsampled cohort at reduced resolution | accepted |
 | [0011](0011-pretrained-vit-encoder.md) | Pretrained 3D ViT-B/16 shared encoder, and its OASIS overlap | accepted |
+| [0012](0012-registration-target.md) | Within-subject alignment before BrainIAC template registration | proposed |
 
 ADR-0004 reached `accepted` on 2026-11-24 from the real OASIS-3 MRI↔CDR gap
 distribution (180-day window; unassessed sessions never labeled, kept only as history;

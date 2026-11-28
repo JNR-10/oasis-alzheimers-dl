@@ -59,6 +59,29 @@ between visits, which is exactly the signal the temporal module is trying to rea
 
 ---
 
+## Amendment, 2026-11-28 — registration target proposed, voxel size measured
+
+[ADR-0012](../adr/0012-registration-target.md) proposes keeping
+`within_subject_then_template`, and fixes how it works: each subject's first successfully
+preprocessed visit becomes the subject reference, every later visit is rigidly registered to
+it, and each visit reaches the BrainIAC template through the composite transform in a single
+resampling before the resize to 96³. The registration target stays open until the ADR's
+comparison runs on train-partition subjects with HD-BET, and that comparison runs before the
+full preprocessing pass.
+
+Effective voxel spacing after resize is **anisotropic**, measured from the BrainIAC template
+header and 96³ output:
+
+| Axis | mm per voxel |
+|---|---:|
+| x | 1.7708333333333333 |
+| y | 2.1458333333333333 |
+| z | 1.6875 |
+
+These values are also set in `configs/data/oasis3_longitudinal.yaml` as `voxel_size_mm`.
+
+---
+
 ## Amendment, 2026-11-22 — the encoder fixes the resampling target
 
 [ADR-0011](../adr/0011-pretrained-vit-encoder.md) makes the shared encoder a ViT-B/16

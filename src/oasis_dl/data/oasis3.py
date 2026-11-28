@@ -36,7 +36,7 @@ import pandas as pd
 
 from oasis_dl.types import Label, SubjectId
 
-__all__ = ["Oasis3CohortSource", "Oasis3SourceConfig"]
+__all__ = ["Oasis3CohortSource", "Oasis3SourceConfig", "raw_t1w_path"]
 
 _MR_CSV = "MRI-json-MRI_json_information/resources/csv/files/OASIS3_MR_json.csv"
 _CDR_CSV = "UDSb4-Form_B4__Global_Staging__CDR__Standard_and_Supplemental/resources/csv/files/OASIS3_UDSb4_cdr.csv"
@@ -83,6 +83,21 @@ def _run_number(filename: str) -> int:
     """
     match = _RUN_RE.search(str(filename))
     return int(match.group(1)) if match else 10**9
+
+
+def raw_t1w_path(oasis_root: Path, session_id: str) -> Path | None:
+    """A session's raw T1w ``.nii.gz`` on disk, or None if there is none.
+
+    When a session has several, picks the one the cohort builder picks (lowest run
+    number, then filename), so preprocessing reads the scan the manifest describes.
+    """
+    session_dir = oasis_root / "oasis3_download" / "scans" / session_id
+    if not session_dir.is_dir():
+        return None
+    hits = list(session_dir.rglob("*T1w.nii.gz"))
+    if not hits:
+        return None
+    return min(hits, key=lambda path: (_run_number(path.name), path.name))
 
 
 class Oasis3CohortSource:

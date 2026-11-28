@@ -1,0 +1,72 @@
+---
+status: proposed
+date: 2026-11-27
+---
+
+# Within-subject registration before the BrainIAC template
+
+[ADR-0011](0011-pretrained-vit-encoder.md) fixed *which* template rigid registration targets.
+Issue [#16](https://github.com/JNR-10/oasis-alzheimers-dl/issues/16) asked whether each visit
+should go to that template independently, or whether a subject's visits should be aligned to
+one another first.
+
+## Proposal
+
+**Default `registration_target`: `within_subject_then_template`.** It is the pre-registered
+preference in [`preprocessing.md`](../protocol/preprocessing.md): aligning a subject's visits
+to one another directly should leave less misalignment between them than aligning each to the
+template on its own, and misalignment between visits is noise the temporal module would have
+to see past. This ADR stays `proposed` until the measurement below is made.
+
+How it works: the subject's first visit that preprocesses successfully becomes the **subject
+reference**. It is rigidly registered to the BrainIAC template (`temp_head.nii.gz`,
+170×206×162, 1 mm LAS), and its brain-extracted image and template transform are saved. Every
+later visit is rigidly registered to that reference image, and then carried onto the template
+grid through the composite of the two transforms, in a single resampling. All of a subject's
+visits therefore share one alignment to the template. The volume is then resized to 96³.
+
+## Measurement
+
+**Metric.** For each subject, preprocess every visit under both arms (all other stages
+identical, per ADR-0011) and take the mean absolute voxel difference between the earliest and
+latest preprocessed volumes, over voxels non-zero in both. Rigid registration cannot remove
+atrophy, so the real change between two visits is the same under both arms; what differs is
+residual misalignment. **Lower is better.** Both arms are scored on the same visits.
+
+**Rule.** Keep `within_subject_then_template` if its pooled mean is at most 1% above
+template-only (a tie keeps the pre-registered default); otherwise switch to `template`.
+`python -m oasis_dl.cli.compare_registration` applies the rule and writes
+`${OASIS_ROOT}/manifests/registration_study/registration_comparison.json` (gitignored).
+
+**Subjects.** Multi-visit subjects from the **train partition only**, so the choice never looks
+at validation or test subjects. They are listed one per line in
+`${OASIS_ROOT}/manifests/registration_study/subjects.txt`, outside git.
+
+**Brain extraction.** HD-BET, as in production. The dev threshold strip
+(`OASIS_ALLOW_DEV_SKULL_STRIP=1`) is not a valid basis for this decision.
+
+| | Value |
+|---|---|
+| Subjects compared | _tbd_ |
+| Pooled mean, template-only | _tbd_ |
+| Pooled mean, within-subject → template | _tbd_ |
+| Outcome | _tbd_ |
+
+### First pilot, not used, 2026-11-27
+
+A first pilot ran on two subjects with the dev threshold strip and gave template-only 0.666
+and within-subject → template 1.063. Under the rule above that favours template-only, but the
+within-subject arm was implemented wrongly at the time: each later visit was registered to the
+earliest visit's finished, z-scored 96³ volume, and the result was then registered to the
+template again from scratch, which discarded the visit-to-visit alignment and resampled the
+volume three times. The pilot therefore says nothing about either method and is recorded only so it is not
+mistaken for evidence.
+
+## Consequences
+
+- `configs/data/oasis3_longitudinal.yaml` keeps `registration_target:
+  within_subject_then_template` while this ADR is proposed.
+- The measurement runs **before** the full preprocessing pass (#15), because the choice changes
+  every preprocessed volume. If it favours `template`, the config and this ADR change first.
+- `oasis_dl.cli.preprocess` saves each subject's reference under
+  `${OASIS_ROOT}/preprocessed/<subject>/_reference/`.

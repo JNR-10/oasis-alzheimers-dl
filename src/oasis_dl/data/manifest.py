@@ -11,6 +11,7 @@ live under ``data/manifests/``, which is gitignored.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Final
 
@@ -65,6 +66,40 @@ def write_manifest(frame: pd.DataFrame, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Column order is part of the schema contract — write in COLUMNS order even if the
     # caller built the frame with extras or a different order.
+    frame.loc[:, list(COLUMNS)].to_csv(path, index=False)
+
+
+def patch_manifest_rows(
+    path: Path,
+    updates: dict[str, dict[str, str]],
+    *,
+    backup: bool = True,
+) -> None:
+    """Update in-place rows keyed by ``session_id`` (preprocessing outcomes).
+
+    The cohort manifest under ``OASIS_ROOT`` may be amended after preprocessing to
+    record ``exclusion_reason`` and the final ``scan_path``. With ``backup``, the first
+    patch copies the manifest to ``<name>.bak`` byte for byte, and later patches never
+    overwrite that copy, so the manifest as frozen by ``build_cohort`` survives any
+    number of preprocessing runs.
+
+    Raises:
+        KeyError: If an update names a column that is not in the manifest schema.
+    """
+    frame = read_manifest(path)
+    backup_path = path.with_suffix(path.suffix + ".bak")
+    if backup and not backup_path.exists():
+        shutil.copyfile(path, backup_path)
+    for session_id, patch in updates.items():
+        mask = frame["session_id"].astype(str) == str(session_id)
+        if not mask.any():
+            continue
+        for key, value in patch.items():
+            if key not in frame.columns:
+                raise KeyError(f"{key!r} is not a manifest column")
+            # An all-empty column reads back as float; a string must still fit.
+            frame[key] = frame[key].astype(object)
+            frame.loc[mask, key] = value
     frame.loc[:, list(COLUMNS)].to_csv(path, index=False)
 
 
