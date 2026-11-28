@@ -68,6 +68,31 @@ def write_manifest(frame: pd.DataFrame, path: Path) -> None:
     frame.loc[:, list(COLUMNS)].to_csv(path, index=False)
 
 
+def patch_manifest_rows(
+    path: Path,
+    updates: dict[str, dict[str, object]],
+    *,
+    backup: bool = True,
+) -> None:
+    """Update in-place rows keyed by ``session_id`` (preprocessing outcomes).
+
+    The cohort manifest under ``OASIS_ROOT`` may be amended after preprocessing to
+    record ``exclusion_reason`` and the final ``scan_path``. A backup ``.bak`` file is
+    written when ``backup`` is true.
+    """
+    frame = read_manifest(path)
+    if backup:
+        frame.to_csv(path.with_suffix(path.suffix + ".bak"), index=False)
+    for session_id, patch in updates.items():
+        mask = frame["session_id"].astype(str) == str(session_id)
+        if not mask.any():
+            continue
+        for key, value in patch.items():
+            if key in frame.columns:
+                frame.loc[mask, key] = value
+    frame.loc[:, list(COLUMNS)].to_csv(path, index=False)
+
+
 def read_manifest(path: Path) -> pd.DataFrame:
     """Read a manifest and validate its schema.
 

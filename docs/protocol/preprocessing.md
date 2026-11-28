@@ -22,7 +22,10 @@ alignment).
 
 ## Registration target
 
-Open decision. Two options with different implications for the longitudinal arm:
+**Accepted 2026-11-27** — see [ADR-0012](../adr/0012-registration-target.md). The default is
+`within_subject_then_template`; the reasoning and pilot numbers below are the record of why.
+
+Two options with different implications for the longitudinal arm:
 
 **Each scan to a common template.** Simple and uniform. Risks absorbing real
 within-subject atrophy into the registration itself — if every scan is warped to the
@@ -56,6 +59,30 @@ structural MRI can destroy the atrophy signal the task depends on.
 For a longitudinal sample, the **same** spatial augmentation is applied across a
 subject's visits. Augmenting each visit independently injects apparent anatomical change
 between visits, which is exactly the signal the temporal module is trying to read.
+
+---
+
+## Amendment, 2026-11-27 — registration target accepted from #16 pilot
+
+[ADR-0012](../adr/0012-registration-target.md) records the #16 pilot on on-disk multi-visit
+subjects. **Default:** `within_subject_then_template` — each visit is rigidly aligned to the
+subject's chronologically earliest visit that survived preprocessing on that run, then rigidly
+to the BrainIAC template, then resized to 96³.
+
+Effective voxel spacing after resize is **anisotropic**, measured from the BrainIAC template
+header and 96³ output:
+
+| Axis | mm per voxel |
+|---|---:|
+| x | 1.7708333333333333 |
+| y | 2.1458333333333333 |
+| z | 1.6875 |
+
+These values are also set in `configs/data/oasis3_longitudinal.yaml` as `voxel_size_mm`.
+
+**2026-11-28.** The redrawn sample has raw T1w for all 994 sessions. The Otsu-strip pilot is
+accepted for locking the registration default (HD-BET is not on the Mac PATH; production #15
+runs on the cohort GPU with HD-BET). See the ADR amendment of the same date.
 
 ---
 
