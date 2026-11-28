@@ -19,11 +19,13 @@ template on its own, and misalignment between visits is noise the temporal modul
 to see past. This ADR stays `proposed` until the measurement below is made.
 
 How it works: the subject's first visit that preprocesses successfully becomes the **subject
-reference**. It is rigidly registered to the BrainIAC template (`temp_head.nii.gz`,
-170×206×162, 1 mm LAS), and its brain-extracted image and template transform are saved. Every
-later visit is rigidly registered to that reference image, and then carried onto the template
-grid through the composite of the two transforms, in a single resampling. All of a subject's
-visits therefore share one alignment to the template. The volume is then resized to 96³.
+reference**. After N4 it is rigidly registered (still a full head) to the BrainIAC template
+(`temp_head.nii.gz`, 170×206×162, 1 mm LAS) — that template keeps extracranial tissue, so
+registration runs **before** HD-BET, matching BrainIAC's published order. The N4 full-head
+image and template transform are saved as the reference. Every later visit is rigidly
+registered to that reference image, carried onto the template grid through the composite of
+the two transforms in a single resampling, then skull-stripped. All of a subject's visits
+therefore share one alignment to the template. The volume is then resized to 96³.
 
 ## Measurement
 

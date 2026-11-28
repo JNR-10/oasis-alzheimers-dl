@@ -59,6 +59,23 @@ between visits, which is exactly the signal the temporal module is trying to rea
 
 ---
 
+## Amendment, 2026-11-28 (later) — BrainIAC order: register before strip
+
+BrainIAC's published `mri_preprocess_3d_simple.py` registers full heads to
+`temp_head.nii.gz` **first**, then runs HD-BET. Our template mid-slices show
+extracranial tissue (it is a head atlas, not a brain atlas). Matching a stripped brain
+to that template is the wrong problem. Stage order is therefore:
+
+**orient → N4 → register (to `temp_head`) → HD-BET → resize 96³ → z-score.**
+
+The older "extract before register" line above remains as the generic rationale that
+applied before ADR-0011 fixed the template; it does not apply to this template.
+
+HD-BET 2.0.1 also requires `-o` to end with `.nii.gz` (a bare stem raises
+`AssertionError` and writes nothing). The pipeline passes a `.nii.gz` path.
+
+---
+
 ## Amendment, 2026-11-28 — registration target proposed, voxel size measured
 
 [ADR-0012](../adr/0012-registration-target.md) proposes keeping
