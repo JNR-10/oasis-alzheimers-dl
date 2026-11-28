@@ -127,13 +127,20 @@ class TestPreprocessSession:
 
 
 def _head(shape: tuple[int, int, int] = (48, 48, 48)) -> np.ndarray:
-    """A smooth ellipsoid with an off-centre bright block, so rotation is visible."""
+    """A smooth ellipsoid with an off-centre bright block, so rotation is visible.
+
+    Includes a faint extracranial shell so register-before-strip (BrainIAC order) still
+    leaves non-zero brain voxels after the Otsu fallback.
+    """
     z, y, x = np.indices(shape, dtype=np.float32)
     cz, cy, cx = (s // 2 for s in shape)
+    shell = ((x - cx) / 20) ** 2 + ((y - cy) / 22) ** 2 + ((z - cz) / 18) ** 2 <= 1
     inside = ((x - cx) / 14) ** 2 + ((y - cy) / 18) ** 2 + ((z - cz) / 12) ** 2 <= 1
-    data = 100.0 * inside
+    data = np.zeros(shape, dtype=np.float32)
+    data[shell] = 40.0
+    data[inside] = 180.0
     data[cz - 2 : cz + 6, cy + 4 : cy + 12, cx - 8 : cx - 2] = 220.0
-    return gaussian_filter(data, 1.5).astype(np.float32)
+    return gaussian_filter(data, 1.0).astype(np.float32)
 
 
 def _rotate_z(degrees: float) -> np.ndarray:
