@@ -133,6 +133,10 @@ def build_anatomy_sidecar(
             skipped_missing += 1
             continue
         row = table.loc[session_id]
+        # One spreadsheet row per MR_session is the contract; if duplicates appear,
+        # take the first and keep going rather than crashing the sidecar build.
+        if isinstance(row, pd.DataFrame):
+            row = row.iloc[0]
         if not _qc_passed(row.get("FS QC Status")):
             skipped_qc += 1
             continue

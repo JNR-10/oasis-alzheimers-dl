@@ -18,23 +18,77 @@ from oasis_dl.preprocessing.pipeline import (
 )
 
 
-def _synthetic_brain(path: Path, shape: tuple[int, int, int] = (48, 56, 44)) -> Path:
+def _synthetic_brain(path: Path, shape: tuple[int, int, int] = (64, 64, 64)) -> Path:
+    """Full-head-like volume: bright brain blob plus a faint extracranial shell.
+
+    Registration now runs before skull-stripping (BrainIAC order), so the synthetic
+    input must survive rigid alignment to the template and still leave non-zero brain
+    voxels after the Otsu strip.
+    """
     rng = np.random.default_rng(0)
     data = np.zeros(shape, dtype=np.float32)
-    data[12:36, 14:42, 10:34] = 200.0 + rng.normal(0, 5, size=data[12:36, 14:42, 10:34].shape)
+    # faint "skull" shell so N4/otsu have something outside the brain
+    data[2:-2, 2:-2, 2:-2] = 30.0
+    data[16:48, 16:48, 16:48] = 200.0 + rng.normal(0, 5, size=(32, 32, 32))
     aff = np.eye(4)
     nib.save(nib.Nifti1Image(data, aff), path)
     return path
 
 
 def _template(path: Path) -> Path:
-    data = np.zeros((170, 206, 162), dtype=np.float32)
-    data[50:120, 60:150, 40:130] = 150.0
+    # Same grid size as the synthetic head so rigid registration stays well-posed in tests.
+    data = np.zeros((64, 64, 64), dtype=np.float32)
+    data[2:-2, 2:-2, 2:-2] = 25.0
+    data[16:48, 16:48, 16:48] = 150.0
     nib.save(nib.Nifti1Image(data, np.eye(4)), path)
     return path
 
 
+class TestHdBetInvocation:
+    def test_passes_nii_gz_output_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from oasis_dl.preprocessing import pipeline as pipeline_mod
+
+        raw = _synthetic_brain(tmp_path / "raw.nii.gz")
+        out = tmp_path / "brain.nii.gz"
+        seen: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object):  # type: ignore[no-untyped-def]
+            seen.append(cmd)
+            # HD-BET 2.x writes the stripped volume to -o.
+            dest = Path(cmd[cmd.index("-o") + 1])
+            assert str(dest).endswith(".nii.gz")
+            shutil_copy = __import__("shutil").copyfile
+            shutil_copy(raw, dest)
+
+            class Proc:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            return Proc()
+
+        monkeypatch.setattr(pipeline_mod.subprocess, "run", fake_run)
+        result = pipeline_mod._run_hd_bet(raw, out)
+        assert result.succeeded
+        assert seen and str(seen[0][seen[0].index("-o") + 1]).endswith(".nii.gz")
+
+
 class TestPreprocessSession:
+    def test_stage_order_registers_before_brain_extract(self, tmp_path: Path) -> None:
+        raw = _synthetic_brain(tmp_path / "raw.nii.gz")
+        template = _template(tmp_path / "template.nii.gz")
+        cfg = PreprocessingConfig(
+            volume_shape=(32, 32, 32),
+            template_path=template,
+            allow_dev_skull_strip=True,
+            registration_iterations=20,
+        )
+        results = preprocess_session(raw, tmp_path / "out.nii.gz", cfg)
+        stages = [r.stage for r in results if r.succeeded]
+        assert stages.index(Stage.REGISTER) < stages.index(Stage.BRAIN_EXTRACT)
+
     def test_full_pipeline_on_synthetic_volume(self, tmp_path: Path) -> None:
         raw = _synthetic_brain(tmp_path / "raw.nii.gz")
         template = _template(tmp_path / "template.nii.gz")
@@ -43,6 +97,7 @@ class TestPreprocessSession:
             volume_shape=(32, 32, 32),
             template_path=template,
             allow_dev_skull_strip=True,
+            registration_iterations=20,
         )
         results = preprocess_session(raw, out, cfg)
         assert results[-1].succeeded
@@ -60,8 +115,12 @@ class TestPreprocessSession:
         assert results[0].stage is Stage.ORIENT
 
     def test_measures_anisotropic_voxel_size_from_template(self, tmp_path: Path) -> None:
-        template = _template(tmp_path / "template.nii.gz")
-        zooms = effective_voxel_size_mm(template, (96, 96, 96))
+        # BrainIAC template shape, independent of the smaller synthetic head used above.
+        data = np.zeros((170, 206, 162), dtype=np.float32)
+        data[50:120, 60:150, 40:130] = 150.0
+        path = tmp_path / "brainiac_shape.nii.gz"
+        nib.save(nib.Nifti1Image(data, np.eye(4)), path)
+        zooms = effective_voxel_size_mm(path, (96, 96, 96))
         assert zooms[0] == pytest.approx(170 / 96, rel=1e-4)
         assert zooms[1] == pytest.approx(206 / 96, rel=1e-4)
         assert zooms[2] == pytest.approx(162 / 96, rel=1e-4)
@@ -114,6 +173,7 @@ class TestWithinSubjectRegistration:
             volume_shape=(32, 32, 32),
             template_path=tmp_path / "template.nii.gz",
             allow_dev_skull_strip=True,
+            registration_iterations=40,
         )
         reference = SubjectReference.in_directory(tmp_path / "reference")
 

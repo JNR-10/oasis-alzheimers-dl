@@ -1,9 +1,10 @@
 """The seven-stage MRI preprocessing pipeline of docs/protocol/preprocessing.md.
 
-Runs over the sampled subjects only (ADR-0010). Stage order follows ADR-0011: orient,
-N4, HD-BET, rigid registration to the BrainIAC template, resize to 96³, z-score. Under
-``within_subject_then_template`` (ADR-0012, proposed) a subject's later visits reach the
-template through its first visit; see :class:`SubjectReference`.
+Runs over the sampled subjects only (ADR-0010). Stage order matches BrainIAC's published
+script and ADR-0011's tools: orient → N4 → rigid register to ``temp_head`` → HD-BET →
+resize to 96³ → z-score. The template is a full head, so registration runs before
+skull-stripping. Under ``within_subject_then_template`` (ADR-0012, proposed) a subject's
+later visits reach the template through its first visit; see :class:`SubjectReference`.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from scipy.ndimage import zoom
 
 log = logging.getLogger(__name__)
 
-PIPELINE_VERSION = "0.1.0+adr0011"
+PIPELINE_VERSION = "0.1.1+brainiac-order"
 """Recorded with every preprocess run and result (issue #15 acceptance)."""
 
 _LAS = axcodes2ornt(("L", "A", "S"))
@@ -44,12 +45,12 @@ def load_nifti(path: Path) -> nib.Nifti1Image:
 
 
 class Stage(str, Enum):
-    """The pipeline stages, in order."""
+    """The pipeline stages, in BrainIAC order (register before strip)."""
 
     ORIENT = "orient"
     BIAS_CORRECT = "bias_correct"
-    BRAIN_EXTRACT = "brain_extract"
     REGISTER = "register"
+    BRAIN_EXTRACT = "brain_extract"
     RESAMPLE = "resample"
     CROP_PAD = "crop_pad"
     NORMALIZE_INTENSITY = "normalize_intensity"
@@ -80,7 +81,9 @@ class SubjectReference:
     subject's visits share one alignment to the template.
 
     Attributes:
-        brain_path: That visit after brain extraction, on its own native grid.
+        brain_path: That visit after N4 (still a full head), on its own native grid.
+            Later visits register to this image before the composite carries them onto
+            the template — matching BrainIAC's full-head ``temp_head`` target.
         transform_path: Its rigid transform from template space to its own space, as
             SimpleITK writes it.
     """
@@ -198,8 +201,8 @@ def preprocess_session(
         for stage in (
             Stage.ORIENT,
             Stage.BIAS_CORRECT,
-            Stage.BRAIN_EXTRACT,
             Stage.REGISTER,
+            Stage.BRAIN_EXTRACT,
             Stage.RESAMPLE,
             Stage.CROP_PAD,
             Stage.NORMALIZE_INTENSITY,
@@ -324,13 +327,24 @@ def _hd_bet_device() -> str:
 
 
 def _run_hd_bet(input_path: Path, output_path: Path) -> StageResult:
-    stem = output_path.with_suffix("").with_suffix("")
+    """Run HD-BET 2.x.
+
+    HD-BET 2.0.1 asserts that ``-o`` ends with ``.nii.gz``; a bare stem raises
+    ``AssertionError`` before any volume is written. The stripped brain is written to
+    that path; an optional ``*_bet.nii.gz`` mask may appear alongside.
+    """
+    if not str(output_path).endswith(".nii.gz"):
+        return StageResult(
+            stage=Stage.BRAIN_EXTRACT,
+            succeeded=False,
+            message="HD-BET 2.x requires -o to end with .nii.gz",
+        )
     cmd = [
         "hd-bet",
         "-i",
         str(input_path),
         "-o",
-        str(stem),
+        str(output_path),
         "-device",
         _hd_bet_device(),
         "--disable_tta",
@@ -349,15 +363,18 @@ def _run_hd_bet(input_path: Path, output_path: Path) -> StageResult:
             succeeded=False,
             message=(proc.stderr or proc.stdout or "hd-bet failed").strip()[:500],
         )
-    candidates = [stem.with_name(stem.name + "_bet.nii.gz"), stem.with_suffix(".nii.gz")]
-    bet_out = next((p for p in candidates if p.is_file()), None)
-    if bet_out is None:
-        return StageResult(
-            stage=Stage.BRAIN_EXTRACT,
-            succeeded=False,
-            message="hd-bet produced no output volume",
-        )
-    shutil.copyfile(bet_out, output_path)
+    if not output_path.is_file():
+        # Older HD-BET 1.x wrote ``<stem>_bet.nii.gz`` when ``-o`` was a stem.
+        stem = output_path.with_suffix("").with_suffix("")
+        legacy = stem.with_name(stem.name + "_bet.nii.gz")
+        if legacy.is_file():
+            shutil.copyfile(legacy, output_path)
+        else:
+            return StageResult(
+                stage=Stage.BRAIN_EXTRACT,
+                succeeded=False,
+                message="hd-bet produced no output volume",
+            )
     return StageResult(
         stage=Stage.BRAIN_EXTRACT,
         succeeded=True,
@@ -443,12 +460,13 @@ def _stage_register(
     within_subject_reference: SubjectReference | None,
     save_reference_to: SubjectReference | None,
 ) -> StageResult:
-    """Rigidly register one brain-extracted visit onto the template grid.
+    """Rigidly register one N4-corrected (full-head) visit onto the template grid.
 
-    Every visit is resampled exactly once. A later visit under
-    ``within_subject_then_template`` is resampled through the composite
-    ``visit <- reference <- template``: SimpleITK applies the transform added last
-    first, so the reference's template transform goes in last.
+    Runs before HD-BET: BrainIAC's ``temp_head`` still has extracranial tissue, so
+    stripped-brain → full-head matching is avoided. Every visit is resampled exactly
+    once. A later visit under ``within_subject_then_template`` is resampled through
+    the composite ``visit <- reference <- template``: SimpleITK applies the transform
+    added last first, so the reference's template transform goes in last.
     """
     try:
         template = sitk.ReadImage(str(template_path), sitk.sitkFloat32)
