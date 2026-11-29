@@ -47,7 +47,19 @@ turns into a different experiment. Therefore:
 - Visual QC on a random sample after the first full run, and on every failure. An
   automated pipeline over medical images that nobody has looked at is not validated.
 
-## Checkpointed runs
+## Augmentation
+
+Conservative and training-only: small rotations, translations, scaling, and mild
+intensity perturbation. Deliberately modest — aggressive spatial augmentation on
+structural MRI can destroy the atrophy signal the task depends on.
+
+For a longitudinal sample, the **same** spatial augmentation is applied across a
+subject's visits. Augmenting each visit independently injects apparent anatomical change
+between visits, which is exactly the signal the temporal module is trying to read.
+
+---
+
+## Amendment, 2026-11-29 — checkpointed runs
 
 Stage checkpoints are enabled by default for `compare_registration` and `preprocess`.
 Set `OASIS_PREPROCESS_CHECKPOINTS=0` to disable them. Completed stages are saved locally
@@ -64,19 +76,11 @@ Keep the HD-BET installation, its weights and the rest of the environment unchan
 not every external dependency or weight file is fingerprinted. Incompatible or damaged
 checkpoints fail explicitly; use a fresh study or `OASIS_ROOT` rather than mixing them.
 If an early visit fails after registration and a later visit becomes the subject
-reference, resuming may detect a reference conflict. Investigate the failure and use a
-fresh study or `OASIS_ROOT` rather than combining visits aligned to different references.
+reference, a resume restores the later visit's saved reference, as a fresh run would. If
+the failed visit succeeds on the rerun instead (a transient failure), it becomes the
+reference, the subject's later checkpoints no longer match, and the run stops rather than
+mix references: delete that subject's `_checkpoints` and rerun.
 Completing or resuming preprocessing does not replace visual QC.
-
-## Augmentation
-
-Conservative and training-only: small rotations, translations, scaling, and mild
-intensity perturbation. Deliberately modest — aggressive spatial augmentation on
-structural MRI can destroy the atrophy signal the task depends on.
-
-For a longitudinal sample, the **same** spatial augmentation is applied across a
-subject's visits. Augmenting each visit independently injects apparent anatomical change
-between visits, which is exactly the signal the temporal module is trying to read.
 
 ---
 

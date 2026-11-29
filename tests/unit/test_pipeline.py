@@ -88,7 +88,10 @@ class TestPreprocessSession:
         with pytest.raises(RuntimeError, match="incompatible or damaged"):
             checkpoints.load("orient", source)
 
-    def test_changed_reference_is_rejected(self, tmp_path: Path) -> None:
+    def test_the_reference_visit_restores_its_own_reference(self, tmp_path: Path) -> None:
+        """The visit that makes the subject reference writes it on a fresh run, so on
+        resume it restores its own snapshot, even over a reference an earlier, failed
+        visit left behind."""
         source = tmp_path / "input.nii.gz"
         output = tmp_path / "output.nii.gz"
         reference = (tmp_path / "reference.nii.gz", tmp_path / "transform.tfm")
@@ -98,9 +101,85 @@ class TestPreprocessSession:
             path.write_bytes(b"reference")
         checkpoints = StageCheckpoints(tmp_path / "checkpoint", {"config": "original"})
         checkpoints.save("register", source, output, reference)
-        reference[0].write_bytes(b"different reference")
-        with pytest.raises(RuntimeError, match="subject reference differs"):
+        reference[0].write_bytes(b"left by another visit")
+        assert checkpoints.load("register", source, reference) is not None
+        assert reference[0].read_bytes() == b"reference"
+
+    def test_a_damaged_reference_snapshot_is_rejected(self, tmp_path: Path) -> None:
+        source = tmp_path / "input.nii.gz"
+        output = tmp_path / "output.nii.gz"
+        reference = (tmp_path / "reference.nii.gz", tmp_path / "transform.tfm")
+        source.write_bytes(b"input")
+        output.write_bytes(b"output")
+        for path in reference:
+            path.write_bytes(b"reference")
+        checkpoints = StageCheckpoints(tmp_path / "checkpoint", {"config": "original"})
+        checkpoints.save("register", source, output, reference)
+        (tmp_path / "checkpoint" / "register_reference_0").write_bytes(b"damaged")
+        with pytest.raises(RuntimeError, match="damaged reference checkpoint"):
             checkpoints.load("register", source, reference)
+
+    def test_resume_after_a_first_visit_failed_past_registration(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A subject's first visit registers (saving itself as the reference), then fails
+        at brain extraction; the second visit becomes the reference. Rerunning the
+        subject, as a resume does, must reach the same outcome rather than stop on a
+        reference conflict that a fresh run would never meet."""
+        from oasis_dl.preprocessing import pipeline
+
+        template = _template(tmp_path / "template.nii.gz")
+        visits = []
+        for index in range(3):
+            path = _synthetic_brain(tmp_path / f"visit{index}.nii.gz")
+            image = nib.load(path)
+            # Different intensities, so each visit's saved reference differs.
+            data = np.asarray(image.dataobj, dtype=np.float32) * (1 + 0.1 * index)
+            nib.save(nib.Nifti1Image(data, image.affine), path)
+            visits.append(path)
+        config = PreprocessingConfig(
+            volume_shape=(32, 32, 32),
+            template_path=template,
+            allow_dev_skull_strip=True,
+            registration_iterations=20,
+        )
+        reference = SubjectReference.in_directory(tmp_path / "reference")
+        original_extract = pipeline._stage_brain_extract
+        failing = {"visit": -1}
+
+        def extract(input_path: Path, output_path: Path, cfg: object) -> pipeline.StageResult:
+            if failing["visit"] == 0:
+                return pipeline.StageResult(
+                    stage=Stage.BRAIN_EXTRACT, succeeded=False, message="hd-bet failed"
+                )
+            return original_extract(input_path, output_path, cfg)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(pipeline, "_stage_brain_extract", extract)
+
+        def run_subject() -> list[bool]:
+            # The preprocess CLI's per-subject loop: the first visit to succeed becomes
+            # the reference; later visits register to it.
+            have_reference = False
+            outcome = []
+            for index, scan in enumerate(visits):
+                failing["visit"] = index
+                results = preprocess_session(
+                    scan,
+                    tmp_path / f"out{index}.nii.gz",
+                    config,
+                    within_subject_reference=reference if have_reference else None,
+                    save_reference_to=None if have_reference else reference,
+                    checkpoint_dir=tmp_path / "checkpoints" / f"visit{index}",
+                )
+                succeeded = bool(results) and results[-1].succeeded
+                outcome.append(succeeded)
+                have_reference = have_reference or succeeded
+            return outcome
+
+        assert run_subject() == [False, True, True]
+        first_reference = reference.brain_path.read_bytes()
+        assert run_subject() == [False, True, True]
+        assert reference.brain_path.read_bytes() == first_reference
 
     def test_resumes_completed_stages_and_restores_reference(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

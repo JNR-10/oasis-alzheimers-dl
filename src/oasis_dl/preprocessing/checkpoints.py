@@ -61,12 +61,11 @@ class StageCheckpoints:
                 snapshot = self.directory / f"{stage}_reference_{index}"
                 if not snapshot.is_file() or file_hash(snapshot) != references[index]:
                     raise RuntimeError(f"damaged reference checkpoint: {metadata_path}")
-                if destination.exists():
-                    if not destination.is_file() or file_hash(destination) != references[index]:
-                        raise RuntimeError(
-                            f"subject reference differs from checkpoint: {destination}"
-                        )
-                else:
+                # Only the visit that makes the subject reference saves reference
+                # snapshots, and on a fresh run its register stage writes the reference.
+                # Restoring the snapshot does the same, including over a reference an
+                # earlier visit left before failing at a later stage.
+                if not destination.is_file() or file_hash(destination) != references[index]:
                     atomic_copy(snapshot, destination)
         return output
 
