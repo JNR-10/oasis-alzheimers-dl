@@ -6,6 +6,20 @@ OASIS-3 access status, tracked here rather than remembered.
 2026-11-22. A team member confirmed that the approval date below comes from the
 approval email; the access report date is not the approval date.
 
+## Part 0 — externally-owned RTX 5090 (issue #38)
+
+Issue #38 gates any OASIS data on the externally-owned RTX 5090 referenced in issue
+#15 behind this entry. Until it was recorded here, only synthetic data, code, and the
+BrainIAC checkpoint were permitted on that machine.
+
+| Field | Value |
+|---|---|
+| Machine | externally-owned RTX 5090 referenced in issue #15 |
+| Authorized by | Mohit Manoj Barade, 2026-11-28 |
+| Isolation (the machine's owner cannot access the data) | confirmed by Mohit Manoj Barade, 2026-11-28 |
+| Physical OASIS data on this machine as of this entry | none |
+| Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine at project end; the deletion date is to be logged here when it happens |
+
 ## OASIS-3
 
 | Field | Value |
