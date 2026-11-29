@@ -134,10 +134,48 @@ class TestMemoryFootprint:
     def test_footprint_at_the_production_shape(
         self, backbone: str, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        import resource
         import sys
 
         def peak_rss_mb() -> float:
+            # ``resource`` (ru_maxrss) is POSIX-only; Windows has no such module, so the
+            # process's peak working set is read through the same Win32 call psutil
+            # itself wraps, rather than adding a dependency for one diagnostic number.
+            if sys.platform == "win32":
+                import ctypes
+                from ctypes import wintypes
+
+                class _ProcessMemoryCounters(ctypes.Structure):
+                    _fields_ = (
+                        ("cb", wintypes.DWORD),
+                        ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t),
+                        ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t),
+                        ("PeakPagefileUsage", ctypes.c_size_t),
+                    )
+
+                get_current_process = ctypes.windll.kernel32.GetCurrentProcess
+                get_current_process.restype = wintypes.HANDLE
+                get_process_memory_info = ctypes.windll.psapi.GetProcessMemoryInfo
+                get_process_memory_info.argtypes = (
+                    wintypes.HANDLE,
+                    ctypes.POINTER(_ProcessMemoryCounters),
+                    wintypes.DWORD,
+                )
+                get_process_memory_info.restype = wintypes.BOOL
+
+                counters = _ProcessMemoryCounters(cb=ctypes.sizeof(_ProcessMemoryCounters))
+                get_process_memory_info(
+                    get_current_process(), ctypes.byref(counters), counters.cb
+                )
+                return counters.PeakWorkingSetSize / 1024**2
+
+            import resource
+
             peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             return peak / (1024**2 if sys.platform == "darwin" else 1024)
 

@@ -11,18 +11,30 @@ Reads the train and validation partitions only. The test partition is read once,
 :mod:`oasis_dl.cli.evaluate`, after training and tuning are complete.
 
 Implementation order: seed via :func:`oasis_dl.training.seed.seed_everything`, capture
-provenance into the Hydra run directory *before* training starts, warn when the
-checkout is dirty, then build the arm and train.
+provenance into the Hydra run directory *before* training starts (this warns on a dirty
+checkout itself — see :func:`oasis_dl.utils.provenance.capture`), then build the arm and
+train.
 """
 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import hydra
-from omegaconf import DictConfig
+from hydra.core.hydra_config import HydraConfig
+from omegaconf import DictConfig, OmegaConf
 
 from oasis_dl.cli import CONFIG_PATH
+from oasis_dl.cli._common import build_model, make_loader, partition_assignment
+from oasis_dl.data.cohort import build_sequences
+from oasis_dl.data.splits import assign_sequences, check_no_leakage
+from oasis_dl.data.visits import visits_from_manifest
+from oasis_dl.training.loop import TrainingConfig, pos_weight_from_labels, train
+from oasis_dl.training.losses import CombinedObjective
+from oasis_dl.training.seed import seed_everything
+from oasis_dl.types import Partition
+from oasis_dl.utils.provenance import capture
 
 log = logging.getLogger(__name__)
 
@@ -30,10 +42,83 @@ log = logging.getLogger(__name__)
 @hydra.main(version_base=None, config_path=CONFIG_PATH, config_name="config")
 def main(cfg: DictConfig) -> None:
     """Seed, capture provenance, build the arm, train it, record the result."""
-    raise NotImplementedError(
-        "Blocked on the dataset and model implementations. Config composition is wired: "
-        "`python -m oasis_dl.cli.train --cfg job experiment=proposed_b_anatomy` resolves."
+    seed_everything(int(cfg.training.seed), deterministic=bool(cfg.training.deterministic))
+
+    output_dir = Path(HydraConfig.get().runtime.output_dir)
+    manifest_path = Path(cfg.data.manifest_path)
+    arm = str(cfg.experiment.arm)
+    log.info("training %s (arm %s) into %s", cfg.experiment.name, arm, output_dir)
+
+    provenance = capture(
+        run_id=output_dir.name,
+        experiment=str(cfg.experiment.name),
+        seed=int(cfg.training.seed),
+        manifest_path=manifest_path,
+        config=OmegaConf.to_container(cfg, resolve=True),  # type: ignore[arg-type]
     )
+
+    visits = visits_from_manifest(manifest_path)
+    sequences = build_sequences(visits, max_length=int(cfg.data.max_sequence_length))
+    assignment = partition_assignment(manifest_path)
+    grouped = assign_sequences(sequences, assignment)
+    check_no_leakage(grouped)
+    log.info(
+        "train: %d sequences, val: %d sequences (test held out)",
+        len(grouped[Partition.TRAIN]),
+        len(grouped[Partition.VAL]),
+    )
+
+    model, collate = build_model(cfg)
+    is_pb = arm == "PB"
+
+    train_loader = make_loader(
+        grouped[Partition.TRAIN],
+        collate=collate,
+        batch_size=int(cfg.training.batch_size),
+        num_workers=int(cfg.training.num_workers),
+        training=True,
+        load_anatomy_targets=is_pb,
+        seed=int(cfg.training.seed),
+    )
+    val_loader = make_loader(
+        grouped[Partition.VAL],
+        collate=collate,
+        batch_size=int(cfg.training.batch_size),
+        training=False,
+    )
+
+    pos_weight = None
+    if str(cfg.training.class_weighting) == "balanced":
+        pos_weight = pos_weight_from_labels(int(s.label) for s in grouped[Partition.TRAIN])
+    objective = CombinedObjective(
+        anatomy_weight=float(cfg.training.get("anatomy_weight", 0.0)),
+        pos_weight=pos_weight,
+    )
+
+    training_config = TrainingConfig(
+        max_epochs=int(cfg.training.max_epochs),
+        learning_rate=float(cfg.training.learning_rate),
+        weight_decay=float(cfg.training.weight_decay),
+        batch_size=int(cfg.training.batch_size),
+        accumulate_grad_batches=int(cfg.training.accumulate_grad_batches),
+        mixed_precision=bool(cfg.training.mixed_precision),
+        early_stopping_metric=str(cfg.training.early_stopping_metric),
+        early_stopping_patience=int(cfg.training.early_stopping_patience),
+        seed=int(cfg.training.seed),
+    )
+
+    best_path = train(
+        model=model,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        objective=objective,
+        config=training_config,
+        output_dir=output_dir,
+        standardize_anatomy=is_pb,
+        provenance=provenance,
+        resume=bool(cfg.training.get("resume", False)),
+    )
+    log.info("best checkpoint: %s", best_path)
 
 
 if __name__ == "__main__":

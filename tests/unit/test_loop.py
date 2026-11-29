@@ -272,7 +272,13 @@ class _AnatomyModel(_ScriptedModel):
     def forward(self, batch: SequenceBatch) -> dict[str, torch.Tensor]:
         out = super().forward(batch)
         if self.training:
-            out["anatomy"] = torch.zeros(batch.labels.shape[0], 2, requires_grad=True)
+            # On the parameter's device, not whatever the default device happens to be —
+            # a real AnatomyHead's nn.Linear output always follows its input this way, so
+            # this double must too, or it exercises a device mismatch no real model can
+            # produce rather than the loop's own behavior.
+            out["anatomy"] = torch.zeros(
+                batch.labels.shape[0], 2, requires_grad=True, device=self.weight.device
+            )
         return out
 
 
@@ -338,7 +344,9 @@ class TestAnatomyStandardizationUsesTrainingStatisticsOnly:
         """
         seen = self._run(tmp_path, standardize_anatomy=True).seen
         assert seen, "the objective never received anatomy targets"
-        torch.testing.assert_close(seen[0], torch.full((4, 2), 3.0))
+        # train() picks CUDA when it's available (it is, on this machine); the loop's
+        # device choice is not what this test is about, so only the values are compared.
+        torch.testing.assert_close(seen[0].cpu(), torch.full((4, 2), 3.0))
 
     def test_the_fitted_statistics_travel_with_the_checkpoint(self, tmp_path: Path) -> None:
         """So the constants a reported run used are recoverable after the fact."""
@@ -348,7 +356,9 @@ class TestAnatomyStandardizationUsesTrainingStatisticsOnly:
 
     def test_without_standardization_the_raw_targets_pass_through(self, tmp_path: Path) -> None:
         """So the first test cannot pass on a loop that zeroes or rescales everything."""
-        torch.testing.assert_close(self._run(tmp_path).seen[0], torch.tensor([[4.0, 40.0]] * 4))
+        torch.testing.assert_close(
+            self._run(tmp_path).seen[0].cpu(), torch.tensor([[4.0, 40.0]] * 4)
+        )
 
     def test_a_training_dataset_without_records_is_refused(self, tmp_path: Path) -> None:
         """Fitting from anything other than the training records would reopen the leak
@@ -370,6 +380,36 @@ class TestAnatomyStandardizationUsesTrainingStatisticsOnly:
         import inspect
 
         assert "anatomy_scaler" not in inspect.signature(train).parameters
+
+
+@pytest.mark.requires_gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="exercises the model/target/mask device agreement on CUDA")
+class TestAnatomyStandardizationOnCuda:
+    """Arm PB moves the whole batch to CUDA before the objective ever sees it (#8), so
+    the anatomy term's prediction, standardized target, and mask must already agree on
+    device by the time they reach :class:`CombinedObjective`. CPU-only runs can't catch
+    a head that drifts from that — this is the counterpart to ``TestMixedPrecisionOnCuda``
+    for the anatomy path."""
+
+    def test_the_run_trains_and_the_fitted_statistics_are_unaffected_by_device(
+        self, tmp_path: Path
+    ) -> None:
+        objective = _SpyObjective()
+        train(
+            model=_AnatomyModel([PERFECT]),
+            train_loader=_loader(
+                [TestAnatomyStandardizationUsesTrainingStatisticsOnly._batch_with_targets(4.0, 40.0)],
+                list(TestAnatomyStandardizationUsesTrainingStatisticsOnly.TRAINING),
+            ),
+            val_loader=_loader([_batch(LABELS)]),
+            objective=objective,
+            config=TrainingConfig(max_epochs=1, mixed_precision=False),
+            output_dir=tmp_path,
+            standardize_anatomy=True,
+            device=torch.device("cuda"),
+        )
+        assert objective.seen, "the objective never received anatomy targets"
+        torch.testing.assert_close(objective.seen[0].cpu(), torch.full((4, 2), 3.0))
 
 
 class TestEarlyStoppingNeedsAThresholdFreeMetric:
@@ -509,6 +549,217 @@ class TestReproducibility:
             return float(model.weight.detach())
 
         assert run("a") == run("b")
+
+
+class _StochasticModel(nn.Module):
+    """A model whose training step draws from the global RNG.
+
+    If a resumed run failed to restore RNG state, this draw would differ from the
+    uninterrupted run's at the exact epoch training resumes, and the two runs' final
+    weights would diverge — which is what makes RNG continuity an observable property
+    of :class:`TestResumability` rather than an unverified hope.
+    """
+
+    def __init__(self, train_logit: float = 0.0) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.tensor(train_logit))
+
+    def forward(self, batch: SequenceBatch) -> dict[str, torch.Tensor]:
+        n = batch.labels.shape[0]
+        if self.training:
+            # Bernoulli(0.5) * 2 has mean 1, so this does not bias the loss on average —
+            # it only makes which draw the gradient saw depend on the RNG stream.
+            draw = torch.bernoulli(torch.full((n,), 0.5, device=self.weight.device)) * 2.0
+            return {"logits": self.weight.expand(n) * draw}
+        return {"logits": torch.tensor(PERFECT, device=self.weight.device).logit().clamp(-20, 20)}
+
+
+class _CrashAfterNTrainingSteps(_StochasticModel):
+    """Raises once its training-mode forward has run more than ``crash_after`` times.
+
+    Simulates a process killed partway through a *fixed* budget — the budget itself
+    never changes, only whether the process survives to the end of it — rather than a
+    run that was deliberately asked for fewer epochs. The crash lands inside the
+    forward pass, before that epoch's RNG draw or weight update, matching what an
+    actual kill mid-step leaves behind: the prior epoch's checkpoint, untouched.
+    """
+
+    def __init__(self, crash_after: int, train_logit: float = 0.0) -> None:
+        super().__init__(train_logit)
+        self.crash_after = crash_after
+        self.calls = 0
+
+    def forward(self, batch: SequenceBatch) -> dict[str, torch.Tensor]:
+        if self.training:
+            self.calls += 1
+            if self.calls > self.crash_after:
+                raise RuntimeError("simulated interruption")
+        return super().forward(batch)
+
+
+class TestResumability:
+    """#38 Part 3: resume from ``artifacts/last.pt`` reproduces an uninterrupted run."""
+
+    @staticmethod
+    def _config(max_epochs: int = 5, **overrides: object) -> TrainingConfig:
+        settings: dict[str, object] = {
+            "max_epochs": max_epochs,
+            "mixed_precision": False,
+            "batch_size": 1,
+            "accumulate_grad_batches": 1,
+            "early_stopping_patience": 1000,
+            "learning_rate": 0.1,
+        }
+        settings.update(overrides)
+        return TrainingConfig(**settings)  # type: ignore[arg-type]
+
+    def test_an_interrupted_and_resumed_run_matches_an_uninterrupted_one(
+        self, tmp_path: Path
+    ) -> None:
+        config = self._config(5)
+
+        torch.manual_seed(123)
+        reference = _StochasticModel(train_logit=0.3)
+        train(
+            model=reference,
+            train_loader=_loader([_batch(LABELS)]),
+            val_loader=_loader([_batch(LABELS)]),
+            objective=CombinedObjective(),
+            config=config,
+            output_dir=tmp_path / "uninterrupted",
+        )
+
+        torch.manual_seed(123)
+        run_dir = tmp_path / "resumed"
+        # The "interruption": killed partway through the same 5-epoch budget the
+        # reference run completed in one pass, after checkpointing 2 of them.
+        crashing = _CrashAfterNTrainingSteps(crash_after=2, train_logit=0.3)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            train(
+                model=crashing,
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=config,
+                output_dir=run_dir,
+            )
+        assert (run_dir / "artifacts" / "last.pt").exists()
+
+        # A second process: a fresh model, same config, resumed from the checkpoint the
+        # first one left — not the same Python object, since a real restart would not
+        # have one either.
+        resumed = _StochasticModel(train_logit=0.3)
+        train(
+            model=resumed,
+            train_loader=_loader([_batch(LABELS)]),
+            val_loader=_loader([_batch(LABELS)]),
+            objective=CombinedObjective(),
+            config=config,
+            output_dir=run_dir,
+            resume=True,
+        )
+
+        torch.testing.assert_close(reference.weight.detach().cpu(), resumed.weight.detach().cpu())
+
+    def test_resuming_with_no_checkpoint_starts_fresh(self, tmp_path: Path) -> None:
+        """``resume=True`` on a run that never checkpointed is just a fresh run."""
+        best = train(
+            model=_ScriptedModel([PERFECT, PERFECT]),
+            train_loader=_loader([_batch(LABELS)]),
+            val_loader=_loader([_batch(LABELS)]),
+            objective=CombinedObjective(),
+            config=self._config(2),
+            output_dir=tmp_path,
+            resume=True,
+        )
+        assert best.exists()
+        assert len(_history(tmp_path)) == 2
+
+    def test_a_config_change_is_refused(self, tmp_path: Path) -> None:
+        run_dir = tmp_path / "run"
+        crashing = _CrashAfterNTrainingSteps(crash_after=1)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            train(
+                model=crashing,
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=self._config(5),
+                output_dir=run_dir,
+            )
+        with pytest.raises(ValueError, match="config changed"):
+            train(
+                model=_StochasticModel(),
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=self._config(5, learning_rate=0.05),
+                output_dir=run_dir,
+                resume=True,
+            )
+
+    def test_a_commit_change_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        run_dir = tmp_path / "run"
+        monkeypatch.setattr("oasis_dl.training.loop.git_commit", lambda: "a" * 40)
+        crashing = _CrashAfterNTrainingSteps(crash_after=1)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            train(
+                model=crashing,
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=self._config(5),
+                output_dir=run_dir,
+            )
+
+        monkeypatch.setattr("oasis_dl.training.loop.git_commit", lambda: "b" * 40)
+        with pytest.raises(ValueError, match="commit"):
+            train(
+                model=_StochasticModel(),
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=self._config(5),
+                output_dir=run_dir,
+                resume=True,
+            )
+
+    def test_provenance_is_not_rewritten_on_resume(self, tmp_path: Path) -> None:
+        """A resumed run is the same run continuing; its start-of-run record should
+        keep describing when it actually started, not when it was resumed."""
+        run_dir = tmp_path / "run"
+        first_record = TestProvenanceIsWrittenAtRunStart._record()
+        crashing = _CrashAfterNTrainingSteps(crash_after=1)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            train(
+                model=crashing,
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=self._config(5),
+                output_dir=run_dir,
+                provenance=first_record,
+            )
+
+        from dataclasses import replace
+
+        # Deliberately a different record — if resuming rewrote it, the file would
+        # show this timestamp instead of the one the run actually started at.
+        later_record = replace(first_record, timestamp="2026-12-01T00:00:00+00:00")
+        train(
+            model=_StochasticModel(),
+            train_loader=_loader([_batch(LABELS)]),
+            val_loader=_loader([_batch(LABELS)]),
+            objective=CombinedObjective(),
+            config=self._config(5),
+            output_dir=run_dir,
+            resume=True,
+            provenance=later_record,
+        )
+        recorded = json.loads((run_dir / "provenance.json").read_text())
+        assert recorded["timestamp"] == first_record.timestamp
 
 
 class TestEvaluateSplit:

@@ -1,0 +1,114 @@
+"""Shared between :mod:`oasis_dl.cli.train` and :mod:`oasis_dl.cli.evaluate`.
+
+Building the model from ``cfg`` lives in exactly one place so that evaluation can never
+reconstruct an architecture that differs from the one a checkpoint was trained with —
+the config is the only description of the model that exists (ADR-0008), and a second
+copy of "how to build it from cfg" is a second place that description could drift.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from omegaconf import DictConfig
+from torch.utils.data import DataLoader
+
+from oasis_dl.data.dataset import VisitSequenceDataset, collate_sequences, single_scan_collate
+from oasis_dl.data.manifest import read_manifest
+from oasis_dl.models.arms import LongitudinalModel, SingleScanModel
+from oasis_dl.models.encoder import VisitEncoder
+from oasis_dl.models.heads import AnatomyHead, ClassificationHead
+from oasis_dl.models.temporal import TemporalAttention
+from oasis_dl.training.seed import seed_worker
+from oasis_dl.types import Partition, SubjectId, VisitSequence
+
+__all__ = ["COLLATE", "build_model", "make_loader", "partition_assignment"]
+
+COLLATE = {"single_scan": single_scan_collate, "sequence": collate_sequences}
+
+
+def partition_assignment(manifest_path: Path) -> dict[SubjectId, Partition]:
+    """Subject -> partition, read back from the frozen manifest.
+
+    ``build_cohort`` writes the same partition value on every row of a subject, so
+    collapsing by subject id here cannot disagree with itself.
+    """
+    frame = read_manifest(manifest_path)
+    assignment: dict[SubjectId, Partition] = {}
+    for record in frame.to_dict(orient="records"):
+        partition = str(record["partition"])
+        if partition:
+            assignment[SubjectId(str(record["subject_id"]))] = Partition(partition)
+    return assignment
+
+
+def build_model(cfg: DictConfig) -> tuple[LongitudinalModel | SingleScanModel, object]:
+    """The arm named by ``cfg.experiment.arm``, and the collate function it reads with.
+
+    Built from ``cfg.model`` and the ``cfg.encoder`` it interpolates, never from a
+    second description of the architecture.
+    """
+    encoder_cfg = cfg.model.encoder
+    shape = encoder_cfg.volume_shape
+    volume_shape: tuple[int, int, int] = (int(shape[0]), int(shape[1]), int(shape[2]))
+    encoder = VisitEncoder(
+        backbone=str(encoder_cfg.backbone),
+        embedding_dim=int(encoder_cfg.embedding_dim),
+        in_channels=int(encoder_cfg.in_channels),
+        volume_shape=volume_shape,
+        pretrained=None if encoder_cfg.pretrained is None else str(encoder_cfg.pretrained),
+        checkpoint_path=(
+            None if encoder_cfg.checkpoint_path is None else Path(str(encoder_cfg.checkpoint_path))
+        ),
+    )
+    classification_head = ClassificationHead(
+        embedding_dim=int(encoder_cfg.embedding_dim),
+        dropout=float(cfg.model.classification_head.dropout),
+    )
+    collate = COLLATE[str(cfg.training.collate)]
+
+    if cfg.model.temporal is None:
+        return SingleScanModel(encoder, classification_head), collate
+
+    temporal = TemporalAttention(
+        embedding_dim=int(cfg.model.temporal.embedding_dim),
+        n_heads=int(cfg.model.temporal.n_heads),
+        n_layers=int(cfg.model.temporal.n_layers),
+        dropout=float(cfg.model.temporal.dropout),
+        elapsed_time_scale_days=float(cfg.model.temporal.elapsed_time_scale_days),
+    )
+    anatomy_head = None
+    if cfg.model.anatomy_head is not None:
+        anatomy_head = AnatomyHead(
+            embedding_dim=int(encoder_cfg.embedding_dim),
+            target_names=tuple(str(name) for name in cfg.model.anatomy_head.target_names),
+            hidden_dim=int(cfg.model.anatomy_head.hidden_dim),
+        )
+    model = LongitudinalModel(encoder, temporal, classification_head, anatomy_head)
+    return model, collate
+
+
+def make_loader(
+    sequences: list[VisitSequence],
+    *,
+    collate: object,
+    batch_size: int,
+    num_workers: int = 0,
+    training: bool,
+    load_anatomy_targets: bool = False,
+    seed: int = 0,
+) -> DataLoader[object]:
+    dataset = VisitSequenceDataset(sequences, load_anatomy_targets=load_anatomy_targets, seed=seed)
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=training,
+        # Training only — see tests/integration/test_arms_train_on_synthetic.py: a
+        # partial final batch of one collapses a ResNet's BatchNorm statistics, and
+        # validation/test run in eval mode where that is not a concern and every row
+        # should be kept.
+        drop_last=training,
+        collate_fn=collate,  # type: ignore[arg-type]
+        num_workers=num_workers,
+        worker_init_fn=seed_worker if num_workers > 0 else None,
+    )
