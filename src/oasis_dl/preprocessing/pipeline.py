@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from enum import Enum
@@ -20,6 +21,7 @@ from typing import cast
 
 import nibabel as nib
 import numpy as np
+import scipy
 import SimpleITK as sitk  # noqa: N813
 from nibabel.orientations import (
     apply_orientation,
@@ -29,6 +31,9 @@ from nibabel.orientations import (
     ornt_transform,
 )
 from scipy.ndimage import zoom
+
+from oasis_dl.preprocessing.checkpoints import StageCheckpoints
+from oasis_dl.utils.files import atomic_copy, file_hash
 
 log = logging.getLogger(__name__)
 
@@ -148,6 +153,8 @@ def preprocess_session(
     *,
     within_subject_reference: SubjectReference | None = None,
     save_reference_to: SubjectReference | None = None,
+    prepared_n4_path: Path | None = None,
+    checkpoint_dir: Path | None = None,
 ) -> list[StageResult]:
     """Run every stage over one scan.
 
@@ -161,6 +168,9 @@ def preprocess_session(
     Args:
         within_subject_reference: The subject's reference visit, for later visits.
         save_reference_to: Where to save this visit as the subject's reference.
+        prepared_n4_path: This scan after orientation and N4, for reuse between arms.
+        checkpoint_dir: Private directory for validated stage outputs, or None to
+            process without checkpointing. Do not share it between concurrent runs.
 
     Returns:
         One result per stage attempted. Stops at the first failure.
@@ -191,12 +201,51 @@ def preprocess_session(
             )
         )
         return results
+    if prepared_n4_path is not None and not prepared_n4_path.is_file():
+        return [
+            StageResult(
+                stage=Stage.BIAS_CORRECT,
+                succeeded=False,
+                message=f"prepared N4 input not found: {prepared_n4_path}",
+            )
+        ]
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="oasis_pre_", dir=output_path.parent) as tmp:
         work = Path(tmp)
         current = scan_path
         template_path = resolve_template_path(config)
+        checkpoints = None
+        if checkpoint_dir is not None:
+            ref_hashes = None
+            if within_subject_reference is not None:
+                ref_hashes = [
+                    file_hash(path) if path.is_file() else "missing"
+                    for path in (
+                        within_subject_reference.brain_path,
+                        within_subject_reference.transform_path,
+                    )
+                ]
+            hd_bet = shutil.which("hd-bet")
+            checkpoints = StageCheckpoints(
+                checkpoint_dir,
+                {
+                    "pipeline_version": PIPELINE_VERSION,
+                    "pipeline_source": file_hash(Path(__file__)),
+                    "config": repr(config),
+                    "scan_hash": file_hash(scan_path),
+                    "template_hash": file_hash(template_path),
+                    "reference_hashes": ref_hashes,
+                    "saves_reference": save_reference_to is not None,
+                    "python": sys.version,
+                    "numpy": np.__version__,
+                    "scipy": scipy.__version__,
+                    "nibabel": nib.__version__,
+                    "simpleitk": sitk.Version_VersionString(),
+                    "hd_bet_executable": file_hash(Path(hd_bet)) if hd_bet else None,
+                    "hd_bet_device": _hd_bet_device(),
+                },
+            )
 
         for stage in (
             Stage.ORIENT,
@@ -208,6 +257,41 @@ def preprocess_session(
             Stage.NORMALIZE_INTENSITY,
         ):
             out = work / f"{stage.value}.nii.gz"
+            if prepared_n4_path is not None and stage in (Stage.ORIENT, Stage.BIAS_CORRECT):
+                current = prepared_n4_path
+                results.append(
+                    StageResult(
+                        stage=stage,
+                        succeeded=True,
+                        output_path=prepared_n4_path,
+                        message="reused orientation and N4 correction",
+                    )
+                )
+                continue
+            if stage is Stage.RESAMPLE:
+                continue
+            stage_input = current
+            reference_paths = (
+                (save_reference_to.brain_path, save_reference_to.transform_path)
+                if stage is Stage.REGISTER and save_reference_to is not None
+                else None
+            )
+            cached = (
+                checkpoints.load(stage.value, stage_input, reference_paths)
+                if checkpoints is not None
+                else None
+            )
+            if cached is not None:
+                current = cached
+                if stage is Stage.NORMALIZE_INTENSITY:
+                    atomic_copy(cached, output_path)
+                    current = output_path
+                if stage is Stage.CROP_PAD:
+                    results.append(
+                        StageResult(Stage.RESAMPLE, True, "resumed from checkpoint", cached)
+                    )
+                results.append(StageResult(stage, True, "resumed from checkpoint", current))
+                continue
             if stage is Stage.CROP_PAD:
                 # Resample and crop/pad are one code path to fixed 96³.
                 result = _stage_resample_crop(
@@ -225,12 +309,16 @@ def preprocess_session(
                         )
                     )
                     return results
-                current = out
+                current = (
+                    checkpoints.save(stage.value, stage_input, out)
+                    if checkpoints is not None
+                    else out
+                )
                 results.append(
                     StageResult(
                         stage=Stage.RESAMPLE,
                         succeeded=True,
-                        output_path=out,
+                        output_path=current,
                         message=result.message,
                     )
                 )
@@ -238,13 +326,10 @@ def preprocess_session(
                     StageResult(
                         stage=stage,
                         succeeded=True,
-                        output_path=out,
+                        output_path=current,
                         message="fixed 96³ grid",
                     )
                 )
-                continue
-
-            if stage is Stage.RESAMPLE:
                 continue
 
             if stage is Stage.REGISTER:
@@ -263,14 +348,23 @@ def preprocess_session(
             elif stage is Stage.ORIENT:
                 result = _stage_orient(current, out)
             elif stage is Stage.NORMALIZE_INTENSITY:
-                result = _stage_normalize(current, output_path, config)
+                result = _stage_normalize(
+                    current, out if checkpoints is not None else output_path, config
+                )
             else:
                 raise RuntimeError(f"unknown stage {stage}")
 
-            results.append(result)
             if not result.succeeded:
+                results.append(result)
                 return results
             current = result.output_path or out
+            if checkpoints is not None:
+                current = checkpoints.save(stage.value, stage_input, current, reference_paths)
+                if stage is Stage.NORMALIZE_INTENSITY:
+                    atomic_copy(current, output_path)
+                    current = output_path
+                result.output_path = current
+            results.append(result)
 
     return results
 

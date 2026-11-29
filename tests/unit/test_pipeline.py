@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from scipy.ndimage import gaussian_filter
 
+from oasis_dl.preprocessing.checkpoints import StageCheckpoints
 from oasis_dl.preprocessing.pipeline import (
     PreprocessingConfig,
     Stage,
@@ -76,6 +77,222 @@ class TestHdBetInvocation:
 
 
 class TestPreprocessSession:
+    def test_damaged_checkpoint_is_rejected(self, tmp_path: Path) -> None:
+        source = tmp_path / "input.nii.gz"
+        output = tmp_path / "output.nii.gz"
+        source.write_bytes(b"input")
+        output.write_bytes(b"output")
+        checkpoints = StageCheckpoints(tmp_path / "checkpoint", {"config": "original"})
+        cached = checkpoints.save("orient", source, output)
+        cached.write_bytes(b"damaged")
+        with pytest.raises(RuntimeError, match="incompatible or damaged"):
+            checkpoints.load("orient", source)
+
+    def test_the_reference_visit_restores_its_own_reference(self, tmp_path: Path) -> None:
+        """The visit that makes the subject reference writes it on a fresh run, so on
+        resume it restores its own snapshot, even over a reference an earlier, failed
+        visit left behind."""
+        source = tmp_path / "input.nii.gz"
+        output = tmp_path / "output.nii.gz"
+        reference = (tmp_path / "reference.nii.gz", tmp_path / "transform.tfm")
+        source.write_bytes(b"input")
+        output.write_bytes(b"output")
+        for path in reference:
+            path.write_bytes(b"reference")
+        checkpoints = StageCheckpoints(tmp_path / "checkpoint", {"config": "original"})
+        checkpoints.save("register", source, output, reference)
+        reference[0].write_bytes(b"left by another visit")
+        assert checkpoints.load("register", source, reference) is not None
+        assert reference[0].read_bytes() == b"reference"
+
+    def test_a_damaged_reference_snapshot_is_rejected(self, tmp_path: Path) -> None:
+        source = tmp_path / "input.nii.gz"
+        output = tmp_path / "output.nii.gz"
+        reference = (tmp_path / "reference.nii.gz", tmp_path / "transform.tfm")
+        source.write_bytes(b"input")
+        output.write_bytes(b"output")
+        for path in reference:
+            path.write_bytes(b"reference")
+        checkpoints = StageCheckpoints(tmp_path / "checkpoint", {"config": "original"})
+        checkpoints.save("register", source, output, reference)
+        (tmp_path / "checkpoint" / "register_reference_0").write_bytes(b"damaged")
+        with pytest.raises(RuntimeError, match="damaged reference checkpoint"):
+            checkpoints.load("register", source, reference)
+
+    def test_resume_after_a_first_visit_failed_past_registration(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A subject's first visit registers (saving itself as the reference), then fails
+        at brain extraction; the second visit becomes the reference. Rerunning the
+        subject, as a resume does, must reach the same outcome rather than stop on a
+        reference conflict that a fresh run would never meet."""
+        from oasis_dl.preprocessing import pipeline
+
+        template = _template(tmp_path / "template.nii.gz")
+        visits = []
+        for index in range(3):
+            path = _synthetic_brain(tmp_path / f"visit{index}.nii.gz")
+            image = nib.load(path)
+            # Different intensities, so each visit's saved reference differs.
+            data = np.asarray(image.dataobj, dtype=np.float32) * (1 + 0.1 * index)
+            nib.save(nib.Nifti1Image(data, image.affine), path)
+            visits.append(path)
+        config = PreprocessingConfig(
+            volume_shape=(32, 32, 32),
+            template_path=template,
+            allow_dev_skull_strip=True,
+            registration_iterations=20,
+        )
+        reference = SubjectReference.in_directory(tmp_path / "reference")
+        original_extract = pipeline._stage_brain_extract
+        failing = {"visit": -1}
+
+        def extract(input_path: Path, output_path: Path, cfg: object) -> pipeline.StageResult:
+            if failing["visit"] == 0:
+                return pipeline.StageResult(
+                    stage=Stage.BRAIN_EXTRACT, succeeded=False, message="hd-bet failed"
+                )
+            return original_extract(input_path, output_path, cfg)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(pipeline, "_stage_brain_extract", extract)
+
+        def run_subject() -> list[bool]:
+            # The preprocess CLI's per-subject loop: the first visit to succeed becomes
+            # the reference; later visits register to it.
+            have_reference = False
+            outcome = []
+            for index, scan in enumerate(visits):
+                failing["visit"] = index
+                results = preprocess_session(
+                    scan,
+                    tmp_path / f"out{index}.nii.gz",
+                    config,
+                    within_subject_reference=reference if have_reference else None,
+                    save_reference_to=None if have_reference else reference,
+                    checkpoint_dir=tmp_path / "checkpoints" / f"visit{index}",
+                )
+                succeeded = bool(results) and results[-1].succeeded
+                outcome.append(succeeded)
+                have_reference = have_reference or succeeded
+            return outcome
+
+        assert run_subject() == [False, True, True]
+        first_reference = reference.brain_path.read_bytes()
+        assert run_subject() == [False, True, True]
+        assert reference.brain_path.read_bytes() == first_reference
+
+    def test_resumes_completed_stages_and_restores_reference(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from oasis_dl.preprocessing import pipeline
+
+        raw = _synthetic_brain(tmp_path / "raw.nii.gz")
+        template = _template(tmp_path / "template.nii.gz")
+        config = PreprocessingConfig(
+            volume_shape=(32, 32, 32),
+            template_path=template,
+            allow_dev_skull_strip=True,
+            registration_iterations=20,
+        )
+        reference = SubjectReference.in_directory(tmp_path / "reference")
+        checkpoint = tmp_path / "checkpoint"
+        original_extract = pipeline._stage_brain_extract
+
+        def crash(*args: object) -> pipeline.StageResult:
+            raise RuntimeError("simulated interruption")
+
+        monkeypatch.setattr(pipeline, "_stage_brain_extract", crash)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            preprocess_session(
+                raw,
+                tmp_path / "out.nii.gz",
+                config,
+                save_reference_to=reference,
+                checkpoint_dir=checkpoint,
+            )
+        assert reference.exists()
+        reference.brain_path.unlink()
+        reference.transform_path.unlink()
+
+        def no_repeated_n4(*args: object) -> pipeline.StageResult:
+            raise AssertionError("N4 was repeated")
+
+        monkeypatch.setattr(pipeline, "_stage_n4", no_repeated_n4)
+        monkeypatch.setattr(pipeline, "_stage_brain_extract", original_extract)
+        resumed = preprocess_session(
+            raw,
+            tmp_path / "out.nii.gz",
+            config,
+            save_reference_to=reference,
+            checkpoint_dir=checkpoint,
+        )
+        assert all(result.succeeded for result in resumed)
+        assert reference.exists()
+        assert "checkpoint" in resumed[0].message
+        assert "checkpoint" in resumed[1].message
+        assert "checkpoint" in resumed[2].message
+        assert nib.load(tmp_path / "out.nii.gz").shape == (32, 32, 32)
+
+    def test_changed_input_refuses_stale_checkpoints(self, tmp_path: Path) -> None:
+        raw = _synthetic_brain(tmp_path / "raw.nii.gz")
+        template = _template(tmp_path / "template.nii.gz")
+        config = PreprocessingConfig(
+            volume_shape=(32, 32, 32),
+            template_path=template,
+            allow_dev_skull_strip=True,
+            registration_iterations=20,
+        )
+        checkpoint = tmp_path / "checkpoint"
+        output = tmp_path / "out.nii.gz"
+        assert all(
+            result.succeeded
+            for result in preprocess_session(raw, output, config, checkpoint_dir=checkpoint)
+        )
+        nib.save(nib.Nifti1Image(np.ones((64, 64, 64)), np.eye(4)), raw)
+        with pytest.raises(RuntimeError, match="incompatible or damaged"):
+            preprocess_session(raw, output, config, checkpoint_dir=checkpoint)
+
+    def test_prepared_n4_matches_normal_processing(self, tmp_path: Path) -> None:
+        from oasis_dl.preprocessing import pipeline
+
+        raw = _synthetic_brain(tmp_path / "raw.nii.gz")
+        template = _template(tmp_path / "template.nii.gz")
+        oriented = tmp_path / "oriented.nii.gz"
+        corrected = tmp_path / "corrected.nii.gz"
+        assert pipeline._stage_orient(raw, oriented).succeeded
+        assert pipeline._stage_n4(oriented, corrected).succeeded
+        cfg = PreprocessingConfig(
+            volume_shape=(32, 32, 32),
+            template_path=template,
+            registration_target="template",
+            allow_dev_skull_strip=True,
+            registration_iterations=20,
+        )
+        normal = tmp_path / "normal.nii.gz"
+        reused = tmp_path / "reused.nii.gz"
+        normal_results = preprocess_session(raw, normal, cfg)
+        reused_results = preprocess_session(raw, reused, cfg, prepared_n4_path=corrected)
+        assert all(result.succeeded for result in normal_results)
+        assert all(result.succeeded for result in reused_results)
+        assert [result.stage for result in normal_results] == [
+            result.stage for result in reused_results
+        ]
+        np.testing.assert_allclose(
+            nib.load(normal).get_fdata(), nib.load(reused).get_fdata(), atol=1e-4, rtol=1e-4
+        )
+
+    def test_missing_prepared_n4_fails(self, tmp_path: Path) -> None:
+        raw = _synthetic_brain(tmp_path / "raw.nii.gz")
+        result = preprocess_session(
+            raw,
+            tmp_path / "out.nii.gz",
+            PreprocessingConfig(),
+            prepared_n4_path=tmp_path / "missing.nii.gz",
+        )
+        assert len(result) == 1
+        assert result[0].stage is Stage.BIAS_CORRECT
+        assert not result[0].succeeded
+
     def test_stage_order_registers_before_brain_extract(self, tmp_path: Path) -> None:
         raw = _synthetic_brain(tmp_path / "raw.nii.gz")
         template = _template(tmp_path / "template.nii.gz")
@@ -243,3 +460,208 @@ class TestWithinSubjectRegistration:
                 within_subject_reference=reference if use else None,
                 save_reference_to=reference if save else None,
             )
+
+
+class TestRegistrationStudyPreparation:
+    def test_comparison_cli_enables_recovery(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+
+        from omegaconf import OmegaConf
+
+        from oasis_dl.cli import compare_registration
+        from oasis_dl.preprocessing import pipeline
+
+        subject = "SYNTHETIC"
+        study = tmp_path / "manifests" / "registration_study"
+        study.mkdir(parents=True)
+        (study / "subjects.txt").write_text(subject + "\n", encoding="utf-8")
+        for day in (1, 2):
+            anat = tmp_path / "oasis3_download" / "scans" / f"{subject}_MR_d{day:04d}" / "anat"
+            anat.mkdir(parents=True)
+            _synthetic_brain(anat / "scan_T1w.nii.gz")
+        template = _template(tmp_path / "template.nii.gz")
+        monkeypatch.setenv("OASIS_ROOT", str(tmp_path))
+        monkeypatch.setenv("BRAINIAC_TEMPLATE", str(template))
+        monkeypatch.delenv("OASIS_PREPROCESS_CHECKPOINTS", raising=False)
+        monkeypatch.setenv("OASIS_ALLOW_DEV_SKULL_STRIP", "1")
+        monkeypatch.setattr(
+            pipeline,
+            "_run_hd_bet",
+            lambda *args: pipeline.StageResult(Stage.BRAIN_EXTRACT, False, "test fallback"),
+        )
+        cfg = OmegaConf.create({"data": {"volume_shape": [32, 32, 32]}})
+        compare_registration.main.__wrapped__(cfg)
+        report_path = study / "registration_comparison.json"
+        first = json.loads(report_path.read_text(encoding="utf-8"))
+        assert first["subjects"][0]["n_visits_paired"] == 2
+        assert (study / "_checkpoints").is_dir()
+
+        def unexpected_n4(*args: object) -> pipeline.StageResult:
+            raise AssertionError("N4 was repeated")
+
+        monkeypatch.setattr(pipeline, "_stage_n4", unexpected_n4)
+        compare_registration.main.__wrapped__(cfg)
+        assert json.loads(report_path.read_text(encoding="utf-8")) == first
+
+    def test_checkpointed_comparison_reuses_both_arms(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from oasis_dl.preprocessing import pipeline, registration_study
+
+        scans = []
+        for day in (1, 2):
+            anat = tmp_path / f"SYNTHETIC_MR_d{day:04d}" / "anat"
+            anat.mkdir(parents=True)
+            scans.append(_synthetic_brain(anat / "scan_T1w.nii.gz"))
+        config = PreprocessingConfig(
+            volume_shape=(32, 32, 32),
+            template_path=_template(tmp_path / "template.nii.gz"),
+            allow_dev_skull_strip=True,
+            registration_iterations=20,
+        )
+        kwargs = {
+            "subject_id": "synthetic",
+            "raw_scan_paths": scans,
+            "output_dir": tmp_path / "study",
+            "checkpoint_dir": tmp_path / "checkpoints",
+            "config": config,
+        }
+        first = registration_study.compare_registration_strategies(**kwargs)
+        assert first.mean_absolute_diff_template is not None
+        assert first.mean_absolute_diff_within_subject is not None
+
+        def unexpected_n4(*args: object) -> pipeline.StageResult:
+            raise AssertionError("N4 was repeated")
+
+        monkeypatch.setattr(pipeline, "_stage_n4", unexpected_n4)
+        second = registration_study.compare_registration_strategies(**kwargs)
+        assert second == first
+
+    def test_prepares_each_visit_once_for_both_arms(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from oasis_dl.preprocessing import pipeline, registration_study
+
+        scans = []
+        for day in (1, 2):
+            anat = tmp_path / f"SYNTHETIC_MR_d{day:04d}" / "anat"
+            anat.mkdir(parents=True)
+            scans.append(_synthetic_brain(anat / "scan_T1w.nii.gz"))
+        template = _template(tmp_path / "template.nii.gz")
+        calls = 0
+        original_n4 = registration_study._stage_n4
+
+        def count_n4(input_path: Path, output_path: Path) -> pipeline.StageResult:
+            nonlocal calls
+            calls += 1
+            return original_n4(input_path, output_path)
+
+        def unexpected_n4(input_path: Path, output_path: Path) -> pipeline.StageResult:
+            raise AssertionError("an arm repeated N4")
+
+        monkeypatch.setattr(registration_study, "_stage_n4", count_n4)
+        monkeypatch.setattr(pipeline, "_stage_n4", unexpected_n4)
+        result = registration_study.compare_registration_strategies(
+            subject_id="synthetic",
+            raw_scan_paths=scans,
+            output_dir=tmp_path / "study",
+            config=PreprocessingConfig(
+                volume_shape=(32, 32, 32),
+                template_path=template,
+                allow_dev_skull_strip=True,
+                registration_iterations=20,
+            ),
+        )
+        assert calls == len(scans)
+        assert result.mean_absolute_diff_template is not None
+        assert result.mean_absolute_diff_within_subject is not None
+
+
+class TestPreprocessCliRecovery:
+    def test_interrupted_run_restores_stages_and_updates_manifest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import pandas as pd
+        from omegaconf import OmegaConf
+
+        from oasis_dl.cli import preprocess
+        from oasis_dl.data.manifest import read_manifest, write_manifest
+        from oasis_dl.preprocessing import pipeline
+
+        subject = "SYNTHETIC"
+        records = []
+        for day in (1, 2):
+            session = f"{subject}_MR_d{day:04d}"
+            anat = tmp_path / "oasis3_download" / "scans" / session / "anat"
+            anat.mkdir(parents=True)
+            scan = _synthetic_brain(anat / "scan_T1w.nii.gz")
+            records.append(
+                {
+                    "subject_id": subject,
+                    "session_id": session,
+                    "partition": "train",
+                    "days_from_entry": day,
+                    "scan_path": str(scan),
+                    "label": 0,
+                    "is_target_visit": day == 2,
+                    "exclusion_reason": "",
+                }
+            )
+        manifest = tmp_path / "cohort.csv"
+        write_manifest(pd.DataFrame(records), manifest)
+        template = _template(tmp_path / "template.nii.gz")
+        monkeypatch.setenv("OASIS_ROOT", str(tmp_path))
+        monkeypatch.setenv("BRAINIAC_TEMPLATE", str(template))
+        monkeypatch.delenv("OASIS_PREPROCESS_CHECKPOINTS", raising=False)
+        monkeypatch.setenv("OASIS_ALLOW_DEV_SKULL_STRIP", "1")
+        monkeypatch.setattr(
+            pipeline,
+            "_run_hd_bet",
+            lambda *args: pipeline.StageResult(Stage.BRAIN_EXTRACT, False, "test fallback"),
+        )
+        monkeypatch.setattr(preprocess, "write_orthographic_montage", lambda *args, **kwargs: None)
+        cfg = OmegaConf.create(
+            {
+                "data": {
+                    "manifest_path": str(manifest),
+                    "volume_shape": [32, 32, 32],
+                    "voxel_size_mm": [2, 2, 2],
+                    "registration_target": "within_subject_then_template",
+                }
+            }
+        )
+        original_extract = pipeline._stage_brain_extract
+        original_n4 = pipeline._stage_n4
+        n4_calls = 0
+        extract_calls = 0
+
+        def count_n4(input_path: Path, output_path: Path) -> pipeline.StageResult:
+            nonlocal n4_calls
+            n4_calls += 1
+            return original_n4(input_path, output_path)
+
+        def interrupt(*args: object) -> pipeline.StageResult:
+            nonlocal extract_calls
+            extract_calls += 1
+            if extract_calls == 2:
+                raise RuntimeError("simulated interruption")
+            return original_extract(*args)
+
+        monkeypatch.setattr(pipeline, "_stage_n4", count_n4)
+        monkeypatch.setattr(pipeline, "_stage_brain_extract", interrupt)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            preprocess.main.__wrapped__(cfg)
+        assert n4_calls == 2
+        partial = read_manifest(manifest)
+        assert Path(partial.iloc[0]["scan_path"]) == preprocess._preprocessed_output(
+            tmp_path, subject, records[0]["session_id"]
+        )
+        assert partial.iloc[1]["scan_path"] == records[1]["scan_path"]
+        monkeypatch.setattr(pipeline, "_stage_brain_extract", original_extract)
+        preprocess.main.__wrapped__(cfg)
+        assert n4_calls == 2
+        updated = read_manifest(manifest)
+        assert all(Path(path).is_file() for path in updated["scan_path"])
+        assert (manifest.with_suffix(".csv.bak")).is_file()

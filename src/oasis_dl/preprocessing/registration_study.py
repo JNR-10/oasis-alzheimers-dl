@@ -9,7 +9,9 @@ change that remains is closer to real change.
 
 from __future__ import annotations
 
+import logging
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,16 +19,22 @@ import numpy as np
 
 from oasis_dl.preprocessing.pipeline import (
     PreprocessingConfig,
+    Stage,
     SubjectReference,
+    _stage_n4,
+    _stage_orient,
     load_nifti,
     preprocess_session,
 )
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class RegistrationComparison:
     subject_id: str
     n_visits_on_disk: int
+    n_visits_paired: int
     mean_absolute_diff_template: float | None
     mean_absolute_diff_within_subject: float | None
 
@@ -62,6 +70,7 @@ def compare_registration_strategies(
     raw_scan_paths: list[Path],
     output_dir: Path,
     config: PreprocessingConfig,
+    checkpoint_dir: Path | None = None,
 ) -> RegistrationComparison:
     """Run both registration arms on one subject's on-disk visits.
 
@@ -94,26 +103,52 @@ def compare_registration_strategies(
             registration_iterations=config.registration_iterations,
         )
 
-        tpl_results = preprocess_session(scan, tpl_out, tpl_cfg)
-        if not tpl_results or not tpl_results[-1].succeeded:
-            continue
+        with tempfile.TemporaryDirectory(prefix="prepare_", dir=output_dir) as tmp:
+            oriented = Path(tmp) / "orient.nii.gz"
+            corrected = Path(tmp) / "bias_correct.nii.gz"
+            session_checkpoints = checkpoint_dir / session if checkpoint_dir else None
+            if session_checkpoints is not None:
+                tpl_results = preprocess_session(
+                    scan, tpl_out, tpl_cfg, checkpoint_dir=session_checkpoints / "template"
+                )
+                n4 = next((r for r in tpl_results if r.stage is Stage.BIAS_CORRECT), None)
+                if n4 is not None and n4.succeeded and n4.output_path is not None:
+                    corrected = n4.output_path
+            else:
+                prepared = _stage_orient(scan, oriented)
+                if prepared.succeeded:
+                    prepared = _stage_n4(oriented, corrected)
+                if not prepared.succeeded:
+                    log.warning("preparation failed for %s: %s", session, prepared.message)
+                    continue
+                tpl_results = preprocess_session(scan, tpl_out, tpl_cfg, prepared_n4_path=corrected)
+            if not tpl_results or not tpl_results[-1].succeeded:
+                message = tpl_results[-1].message if tpl_results else "no stage results"
+                log.warning("template arm failed for %s: %s", session, message)
+                continue
 
-        within_results = preprocess_session(
-            scan,
-            within_out,
-            within_cfg,
-            within_subject_reference=reference if have_reference else None,
-            save_reference_to=None if have_reference else reference,
-        )
-        if within_results and within_results[-1].succeeded:
-            # Both arms are scored on the same visits, or the comparison is unfair.
-            template_paths.append(tpl_out)
-            within_paths.append(within_out)
-            have_reference = True
+            within_results = preprocess_session(
+                scan,
+                within_out,
+                within_cfg,
+                within_subject_reference=reference if have_reference else None,
+                save_reference_to=None if have_reference else reference,
+                prepared_n4_path=corrected,
+                checkpoint_dir=session_checkpoints / "within" if session_checkpoints else None,
+            )
+            if within_results and within_results[-1].succeeded:
+                # Both arms are scored on the same visits, or the comparison is unfair.
+                template_paths.append(tpl_out)
+                within_paths.append(within_out)
+                have_reference = True
+            else:
+                message = within_results[-1].message if within_results else "no stage results"
+                log.warning("within-subject arm failed for %s: %s", session, message)
 
     return RegistrationComparison(
         subject_id=subject_id,
         n_visits_on_disk=len(sorted_scans),
+        n_visits_paired=len(template_paths),
         mean_absolute_diff_template=_longitudinal_mae(template_paths),
         mean_absolute_diff_within_subject=_longitudinal_mae(within_paths),
     )

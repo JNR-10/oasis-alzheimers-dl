@@ -76,6 +76,21 @@ class TestReadManifest:
 
 
 class TestPatchManifestRows:
+    def test_interrupted_patch_preserves_manifest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "cohort.csv"
+        write_manifest(_frame(), path)
+        original = path.read_bytes()
+
+        def interrupted(*args: object, **kwargs: object) -> None:
+            raise OSError("simulated write failure")
+
+        monkeypatch.setattr(pd.DataFrame, "to_csv", interrupted)
+        with pytest.raises(OSError, match="simulated write failure"):
+            patch_manifest_rows(path, {"S1_d0000": {"scan_path": "new"}})
+        assert path.read_bytes() == original
+
     def test_records_an_outcome_in_a_column_that_was_all_empty(self, tmp_path: Path) -> None:
         path = tmp_path / "cohort.csv"
         write_manifest(_frame(), path)

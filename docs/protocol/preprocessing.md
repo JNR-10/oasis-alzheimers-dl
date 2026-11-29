@@ -59,6 +59,31 @@ between visits, which is exactly the signal the temporal module is trying to rea
 
 ---
 
+## Amendment, 2026-11-29 — checkpointed runs
+
+Stage checkpoints are enabled by default for `compare_registration` and `preprocess`.
+Set `OASIS_PREPROCESS_CHECKPOINTS=0` to disable them. Completed stages are saved locally
+under the study's `_checkpoints` directory or under each subject's `preprocessed`
+directory. The preprocessing manifest is updated atomically after each visit.
+Rerun the same command with the same settings after an interruption: completed
+stages are verified and reused, and an interrupted stage runs again. Saved subject references are restored
+when necessary. Keep only one run using a checkpoint directory at a time.
+
+Checkpoints include raw-derived images and identifiers. Keep them on approved local
+storage, never in Git, and allow substantial free disk space. Reuse checks file hashes,
+pipeline source, configuration, template, reference and several library versions.
+Keep the HD-BET installation, its weights and the rest of the environment unchanged;
+not every external dependency or weight file is fingerprinted. Incompatible or damaged
+checkpoints fail explicitly; use a fresh study or `OASIS_ROOT` rather than mixing them.
+If an early visit fails after registration and a later visit becomes the subject
+reference, a resume restores the later visit's saved reference, as a fresh run would. If
+the failed visit succeeds on the rerun instead (a transient failure), it becomes the
+reference, the subject's later checkpoints no longer match, and the run stops rather than
+mix references: delete that subject's `_checkpoints` and rerun.
+Completing or resuming preprocessing does not replace visual QC.
+
+---
+
 ## Amendment, 2026-11-28 (later) — BrainIAC order: register before strip
 
 BrainIAC's published `mri_preprocess_3d_simple.py` registers full heads to

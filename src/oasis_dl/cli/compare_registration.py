@@ -18,6 +18,7 @@ from omegaconf import DictConfig
 
 from oasis_dl.cli import CONFIG_PATH
 from oasis_dl.data.oasis3 import raw_t1w_path
+from oasis_dl.preprocessing.checkpoints import checkpointing_enabled
 from oasis_dl.preprocessing.pipeline import (
     PreprocessingConfig,
     effective_voxel_size_mm,
@@ -53,6 +54,8 @@ def main(cfg: DictConfig) -> None:
         registration_iterations=40,
     )
     out_root = oasis_root / "manifests" / "registration_study"
+    use_checkpoints = checkpointing_enabled()
+    log.info("stage checkpoints enabled: %s", use_checkpoints)
     results = []
     for subject in _read_subjects(out_root / "subjects.txt"):
         session_dirs = sorted((oasis_root / "oasis3_download" / "scans").glob(f"{subject}_MR_d*"))
@@ -66,13 +69,18 @@ def main(cfg: DictConfig) -> None:
             raw_scan_paths=scans,
             output_dir=out_root / subject,
             config=pre_cfg,
+            checkpoint_dir=out_root / "_checkpoints" / subject if use_checkpoints else None,
         )
         results.append(comparison)
         log.info("%s: %s", subject, comparison)
 
-    tpl_scores = [r.mean_absolute_diff_template for r in results if r.mean_absolute_diff_template]
+    tpl_scores = [
+        r.mean_absolute_diff_template for r in results if r.mean_absolute_diff_template is not None
+    ]
     within_scores = [
-        r.mean_absolute_diff_within_subject for r in results if r.mean_absolute_diff_within_subject
+        r.mean_absolute_diff_within_subject
+        for r in results
+        if r.mean_absolute_diff_within_subject is not None
     ]
     mean_tpl = sum(tpl_scores) / len(tpl_scores) if tpl_scores else None
     mean_within = sum(within_scores) / len(within_scores) if within_scores else None
