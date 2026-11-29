@@ -47,6 +47,27 @@ turns into a different experiment. Therefore:
 - Visual QC on a random sample after the first full run, and on every failure. An
   automated pipeline over medical images that nobody has looked at is not validated.
 
+## Checkpointed runs
+
+Stage checkpoints are enabled by default for `compare_registration` and `preprocess`.
+Set `OASIS_PREPROCESS_CHECKPOINTS=0` to disable them. Completed stages are saved locally
+under the study's `_checkpoints` directory or under each subject's `preprocessed`
+directory. The preprocessing manifest is updated atomically after each visit.
+Rerun the same command with the same settings after an interruption: completed
+stages are verified and reused, and an interrupted stage runs again. Saved subject references are restored
+when necessary. Keep only one run using a checkpoint directory at a time.
+
+Checkpoints include raw-derived images and identifiers. Keep them on approved local
+storage, never in Git, and allow substantial free disk space. Reuse checks file hashes,
+pipeline source, configuration, template, reference and several library versions.
+Keep the HD-BET installation, its weights and the rest of the environment unchanged;
+not every external dependency or weight file is fingerprinted. Incompatible or damaged
+checkpoints fail explicitly; use a fresh study or `OASIS_ROOT` rather than mixing them.
+If an early visit fails after registration and a later visit becomes the subject
+reference, resuming may detect a reference conflict. Investigate the failure and use a
+fresh study or `OASIS_ROOT` rather than combining visits aligned to different references.
+Completing or resuming preprocessing does not replace visual QC.
+
 ## Augmentation
 
 Conservative and training-only: small rotations, translations, scaling, and mild

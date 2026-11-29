@@ -11,11 +11,14 @@ live under ``data/manifests/``, which is gitignored.
 
 from __future__ import annotations
 
-import shutil
+import os
+import tempfile
 from pathlib import Path
 from typing import Final
 
 import pandas as pd
+
+from oasis_dl.utils.files import atomic_copy
 
 COLUMNS: Final[tuple[str, ...]] = (
     "subject_id",
@@ -89,7 +92,7 @@ def patch_manifest_rows(
     frame = read_manifest(path)
     backup_path = path.with_suffix(path.suffix + ".bak")
     if backup and not backup_path.exists():
-        shutil.copyfile(path, backup_path)
+        atomic_copy(path, backup_path)
     for session_id, patch in updates.items():
         mask = frame["session_id"].astype(str) == str(session_id)
         if not mask.any():
@@ -100,7 +103,16 @@ def patch_manifest_rows(
             # An all-empty column reads back as float; a string must still fit.
             frame[key] = frame[key].astype(object)
             frame.loc[mask, key] = value
-    frame.loc[:, list(COLUMNS)].to_csv(path, index=False)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        with temporary.open("w", encoding="utf-8", newline="") as handle:
+            frame.loc[:, list(COLUMNS)].to_csv(handle, index=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def read_manifest(path: Path) -> pd.DataFrame:

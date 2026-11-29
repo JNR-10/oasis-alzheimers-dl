@@ -47,6 +47,10 @@ at validation or test subjects. They are listed one per line in
 **Brain extraction.** HD-BET, as in production. The dev threshold strip
 (`OASIS_ALLOW_DEV_SKULL_STRIP=1`) is not a valid basis for this decision.
 
+For each visit the comparison performs orientation and N4 once, then supplies the same
+corrected image to both registration arms. Registration and all later stages remain
+independent. The full preprocessing pipeline still performs these stages per visit.
+
 | | Value |
 |---|---|
 | Subjects compared | _tbd_ |

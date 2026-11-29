@@ -28,6 +28,7 @@ from oasis_dl import __version__ as package_version
 from oasis_dl.cli import CONFIG_PATH
 from oasis_dl.data.manifest import patch_manifest_rows, read_manifest
 from oasis_dl.data.oasis3 import raw_t1w_path
+from oasis_dl.preprocessing.checkpoints import checkpointing_enabled
 from oasis_dl.preprocessing.pipeline import (
     PIPELINE_VERSION,
     PreprocessingConfig,
@@ -98,6 +99,8 @@ def main(cfg: DictConfig) -> None:
         template_path=template,
         allow_dev_skull_strip=allow_dev,
     )
+    use_checkpoints = checkpointing_enabled()
+    log.info("stage checkpoints enabled: %s", use_checkpoints)
 
     manifest = read_manifest(manifest_path)
     run_dir = (
@@ -117,7 +120,6 @@ def main(cfg: DictConfig) -> None:
         sid = str(record["subject_id"])
         by_subject.setdefault(sid, []).append(record)
 
-    updates: dict[str, dict[str, str]] = {}
     succeeded_sessions: list[str] = []
     failed_sessions: list[str] = []
     outputs_by_session: dict[str, Path] = {}
@@ -136,7 +138,10 @@ def main(cfg: DictConfig) -> None:
                 raw = raw_t1w_path(root, session_id)
                 if raw is None:
                     skipped += 1
-                    updates[session_id] = {"exclusion_reason": "preprocessing_skipped:no_raw_scan"}
+                    patch_manifest_rows(
+                        manifest_path,
+                        {session_id: {"exclusion_reason": "preprocessing_skipped:no_raw_scan"}},
+                    )
                     continue
                 out = _preprocessed_output(root, subject_id, session_id)
                 results = preprocess_session(
@@ -147,6 +152,9 @@ def main(cfg: DictConfig) -> None:
                     if within_subject and have_reference
                     else None,
                     save_reference_to=reference if within_subject and not have_reference else None,
+                    checkpoint_dir=root / "preprocessed" / subject_id / "_checkpoints" / session_id
+                    if use_checkpoints
+                    else None,
                 )
                 stage_log.write(
                     json.dumps(
@@ -167,26 +175,27 @@ def main(cfg: DictConfig) -> None:
                         results[0] if results else None,
                     )
                     message = failed_stage.message if failed_stage else "unknown failure"
-                    updates[session_id] = {
-                        "exclusion_reason": (
-                            f"preprocessing_failed:"
-                            f"{failed_stage.stage.value if failed_stage else 'unknown'}"
-                        ),
-                        "scan_path": str(record["scan_path"]),
-                    }
+                    patch_manifest_rows(
+                        manifest_path,
+                        {
+                            session_id: {
+                                "exclusion_reason": (
+                                    f"preprocessing_failed:"
+                                    f"{failed_stage.stage.value if failed_stage else 'unknown'}"
+                                ),
+                                "scan_path": str(record["scan_path"]),
+                            }
+                        },
+                    )
                     log.warning("preprocess failed %s: %s", session_id, message)
                     continue
                 processed += 1
                 succeeded_sessions.append(session_id)
                 outputs_by_session[session_id] = out
-                updates[session_id] = {
-                    "exclusion_reason": "",
-                    "scan_path": str(out),
-                }
+                patch_manifest_rows(
+                    manifest_path, {session_id: {"exclusion_reason": "", "scan_path": str(out)}}
+                )
                 have_reference = True
-
-    if updates:
-        patch_manifest_rows(manifest_path, updates)
 
     qc_dir = run_dir / "qc_montages"
     qc_sessions = select_qc_sessions(
