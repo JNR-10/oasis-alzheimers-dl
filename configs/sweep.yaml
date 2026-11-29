@@ -1,0 +1,37 @@
+# Tuning on validation, then several seeds of the chosen setting.
+# Read by `python -m oasis_dl.cli.sweep` (make tune / make final / make evaluate-final).
+#
+# Tuning picks each arm's setting by its best validation ROC-AUC, read from the run's
+# history.csv. The test partition is never read while tuning
+# (docs/protocol/README.md, Guardrails). Edit this file before tuning starts, not after:
+# a grid widened after seeing results is a second search.
+#
+# B2 and B3 are not listed: cut under schedule pressure, as docs/protocol/README.md
+# ("Scope under pressure") allows.
+
+# One seed for tuning, so every candidate is trained identically except for its setting.
+tuning_seed: 42
+
+# Seeds for the final runs of each arm's chosen setting. Reported as mean and spread
+# across seeds (docs/protocol/evaluation.md).
+final_seeds: [1, 2, 3]
+
+arms:
+  - name: B1
+    experiment: baseline_single_scan
+    grid:
+      training.learning_rate: [3.0e-5, 1.0e-4, 3.0e-4]
+
+  - name: PA
+    experiment: proposed_a_longitudinal
+    grid:
+      training.learning_rate: [3.0e-5, 1.0e-4, 3.0e-4]
+
+  # PB is PA plus the auxiliary objective and nothing else (ablation 2), so it starts
+  # from PA's chosen setting and tunes only lambda. Three candidates, like the arms
+  # above, so no arm gets a bigger tuning budget.
+  - name: PB
+    experiment: proposed_b_anatomy
+    inherit: PA
+    grid:
+      training.anatomy_weight: [0.03, 0.1, 0.3]

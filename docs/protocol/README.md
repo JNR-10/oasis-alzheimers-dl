@@ -130,3 +130,27 @@ vanish leave no trace in the partition.
 
 Nothing else moves. The question, the five arms, the two core ablations, the three
 controls, and the metric set are unchanged.
+
+### 2026-11-29 — Tuning procedure, seed count, and B2/B3 cut
+
+The presentation moved to 2026-12-03, which leaves about two days of training. Step 1 of
+*Scope under pressure* is taken: **B2 and B3 are dropped.** Neither was built. Their
+published numbers may be quoted only as context, labelled as coming from different data
+and protocols and therefore not comparable.
+
+How B1, PA and PB are tuned and run, fixed here before any of them is trained on the
+real cohort (`configs/sweep.yaml`, `python -m oasis_dl.cli.sweep`):
+
+- **Tuning.** Each arm trains three candidate settings on seed 42 and keeps the one with
+  the highest validation ROC-AUC, the epoch its `best.pt` holds. A tie keeps the setting
+  listed first. B1 and PA each try learning rates 3e-5, 1e-4 and 3e-4. PB starts from
+  PA's chosen learning rate and tries λ = 0.03, 0.1 and 0.3, since ablation 2 changes
+  only the auxiliary objective. Every arm gets three candidates, so no arm gets a larger
+  tuning budget.
+- **Seeds.** Each arm's chosen setting is trained on seeds 1, 2 and 3. Results are
+  reported as the mean and spread across those three seeds.
+- **Test.** Each final run is evaluated on test once, after all tuning and final runs
+  are finished. Tuning candidates are never evaluated on test.
+
+Three seeds is the least that shows any spread. A gap between arms smaller than that
+spread is reported as "no detectable difference", as *Uncertainty* above says.

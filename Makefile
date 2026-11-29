@@ -5,7 +5,7 @@
 PYTHON ?= python
 EXP    ?= baseline_single_scan
 
-.PHONY: help setup install lint format typecheck test check cohort preprocess train evaluate ablation report clean
+.PHONY: help setup install lint format typecheck test check cohort preprocess train evaluate ablation tune final evaluate-final sweep-status report figures clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -60,8 +60,29 @@ ablation:  ## Run the two core ablations across all five experiments
 	$(PYTHON) -m oasis_dl.cli.train --multirun \
 		experiment=baseline_single_scan,proposed_a_longitudinal,proposed_b_anatomy
 
+# Tuning on validation, then seeds, then one test read per run (configs/sweep.yaml).
+# Extra Hydra overrides go in SWEEP_ARGS and must be the same for all three steps:
+#   make tune SWEEP_ARGS="--override training.num_workers=8"
+SWEEP_ARGS ?=
+RUNS ?= experiments/final
+
+tune:  ## Tune every arm on validation (configs/sweep.yaml); re-run to resume
+	$(PYTHON) -m oasis_dl.cli.sweep tune $(SWEEP_ARGS)
+
+final:  ## Train each arm's chosen setting once per final seed; re-run to resume
+	$(PYTHON) -m oasis_dl.cli.sweep final $(SWEEP_ARGS)
+
+evaluate-final:  ## Read test once per final run. Only after tuning and final runs are done
+	$(PYTHON) -m oasis_dl.cli.sweep evaluate --tuning-complete $(SWEEP_ARGS)
+
+sweep-status:  ## Show which tuning and final runs are done
+	$(PYTHON) -m oasis_dl.cli.sweep status
+
 report:  ## Regenerate result tables from recorded runs (reads records, reruns nothing)
-	$(PYTHON) -m oasis_dl.cli.report
+	$(PYTHON) -m oasis_dl.cli.report --runs $(RUNS)
+
+figures:  ## Draw the results figures from recorded runs into results/figures
+	$(PYTHON) -m oasis_dl.cli.figures --runs $(RUNS)
 
 # --- housekeeping ----------------------------------------------------------
 
