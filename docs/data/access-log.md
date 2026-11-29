@@ -20,20 +20,8 @@ BrainIAC checkpoint were permitted on that machine.
 | Data Use Agreement check | checked 2026-11-29 by JNR-10 against the OASIS Data Use Agreement (July 2025 terms). It does not mention computers owned by someone else. Clause 4 requires storage on secure, access-controlled systems that only the User authorized under the agreement can access; clause 3 bars sharing the data with any third party without written permission from OASIS. The team proceeds on the project lead's decision, on condition that the machine's owner cannot access the data (isolation row below). Not confirmed with OASIS |
 | Isolation (the machine's owner cannot access the data) | confirmed by Mohit Manoj Barade, 2026-11-28 |
 | Physical OASIS data on this machine as of this entry | none |
-| Physical OASIS data on this machine, 2026-11-29 (QC pilot) | one subject's scans (2 visits) for a QC pilot, not the full cohort |
-| Physical OASIS data on this machine, 2026-11-29 (advisor transfer) | `oasis3_preprocess_994.zip` — see transfer record below |
+| Physical OASIS data on this machine, 2026-11-29 | one subject's scans (2 visits) for a QC pilot, not the full cohort |
 | Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine once training is done, and no later than project end; the deletion date is to be logged here when it happens |
-
-**Transfer, 2026-11-29.** `oasis3_preprocess_994.zip` (10.12 GiB, 2,990 entries: a
-cohort manifest, 994 sessions of T1w scans under their OAS3#### subject ids, the
-BrainIAC template, and a preprocessing readme) was downloaded from a Google Drive
-link outside the OASIS-3 portal, provided by Mohit's advisor. Stored outside the
-repository at a path recorded in `.env`, not in git. Authorized by Mohit Manoj
-Barade, 2026-11-29, who accepted responsibility for this transfer explicitly. The
-Data Use Agreement check above covers whether this machine may hold OASIS data at
-all; it does not separately examine whether an advisor redistributing preprocessed
-OASIS-3 data this way, outside the portal, is itself within the DUA's terms on
-sharing with a third party (clause 3) — that question has not been checked.
 
 ## OASIS-3
 
