@@ -16,9 +16,11 @@ BrainIAC checkpoint were permitted on that machine.
 |---|---|
 | Machine | externally-owned RTX 5090 referenced in issue #15 |
 | Authorized by | Mohit Manoj Barade, 2026-11-28 |
+| Team decision | Proceed, decided by JNR-10 (project lead): treated as equivalent to renting a GPU, used only by Mohit, with all OASIS data erased once training is done |
+| Data Use Agreement check | **pending**: nobody has yet checked the agreement's terms on storing data on a machine owned by someone who has not signed it. When checked, record who checked, the date, and the answer here |
 | Isolation (the machine's owner cannot access the data) | confirmed by Mohit Manoj Barade, 2026-11-28 |
 | Physical OASIS data on this machine as of this entry | none |
-| Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine at project end; the deletion date is to be logged here when it happens |
+| Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine once training is done, and no later than project end; the deletion date is to be logged here when it happens |
 
 ## OASIS-3
 
