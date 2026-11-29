@@ -29,9 +29,23 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SHAPE = (8, 8, 8)
 
 
-def _write_synthetic_manifest(manifest_path: Path, cohort_root: Path) -> None:
+PB_TARGETS = (
+    "hippocampus_left_mm3",
+    "hippocampus_right_mm3",
+    "lateral_ventricle_left_mm3",
+    "lateral_ventricle_right_mm3",
+    "total_gray_matter_mm3",
+)
+
+
+def _write_synthetic_manifest(
+    manifest_path: Path, cohort_root: Path, anatomy_sidecar: Path | None = None
+) -> None:
     """A manifest shaped exactly like ``build_cohort``'s output, over a synthetic
-    cohort instead of OASIS-3 — so ``cli.train``/``cli.evaluate`` read it identically."""
+    cohort instead of OASIS-3 — so ``cli.train``/``cli.evaluate`` read it identically.
+
+    With ``anatomy_sidecar``, also writes the targets in ``build_anatomy``'s sidecar
+    format, plus one target PB does not use, as the real sidecar carries."""
     cohort = SyntheticCohort(
         root=cohort_root,
         spec=SyntheticCohortSpec(
@@ -40,7 +54,7 @@ def _write_synthetic_manifest(manifest_path: Path, cohort_root: Path) -> None:
             impaired_fraction=0.4,
             unlabeled_fraction=0.0,
             volume_shape=SHAPE,
-            anatomy_target_names=(),
+            anatomy_target_names=PB_TARGETS if anatomy_sidecar else (),
             seed=2026,
         ),
     ).generate()
@@ -68,6 +82,14 @@ def _write_synthetic_manifest(manifest_path: Path, cohort_root: Path) -> None:
             }
         )
     write_manifest(pd.DataFrame(rows), manifest_path)
+
+    if anatomy_sidecar is not None:
+        targets = {
+            str(visit.session_id): {**visit.anatomy_targets, "csf_to_brain_ratio": 0.2}
+            for visit in visits
+            if visit.anatomy_targets
+        }
+        anatomy_sidecar.write_text(json.dumps({"targets_by_session": targets}))
 
 
 def _run_module(*args: str) -> subprocess.CompletedProcess[str]:
@@ -137,8 +159,77 @@ class TestTrainAndEvaluateThroughTheCli:
         assert results["partition"] == "test"
         assert "roc_auc" in results["metrics"]
         assert "roc_auc" in results["intervals"]
+        # Both aggregations in the one record collect_runs reads.
+        assert "roc_auc" in results["per_subject_metrics"]
+        assert "roc_auc" in results["per_subject_intervals"]
+        assert "evaluation_dirty" in results
 
-        per_subject = json.loads(
-            (run_dir / "artifacts" / "per_subject" / "results.json").read_text()
+        # Predictions carry subject IDs, so they live in the gitignored artifacts/.
+        predictions = pd.read_csv(run_dir / "artifacts" / "test_predictions.csv")
+        assert list(predictions.columns) == ["subject_id", "label", "score"]
+        assert len(predictions) == results["n_visits"]
+
+        # Control 3: the test partition is read once per arm.
+        again = _run_module(*evaluate_overrides[:-1], f"hydra.run.dir={eval_run_dir}2")
+        assert again.returncode != 0
+        assert "already exists" in again.stderr
+
+    def test_arm_pb_trains_through_the_cli_with_its_anatomy_targets(self, tmp_path: Path) -> None:
+        manifest_path = tmp_path / "manifest.csv"
+        sidecar = tmp_path / "anatomy_targets_train.json"
+        _write_synthetic_manifest(manifest_path, tmp_path / "cohort", anatomy_sidecar=sidecar)
+        run_dir = tmp_path / "experiments" / "proposed_b_anatomy" / "run1"
+        overrides = [
+            "oasis_dl.cli.train",
+            "experiment=proposed_b_anatomy",
+            "encoder=resnet18",
+            f"data.manifest_path={manifest_path}",
+            f"data.volume_shape=[{SHAPE[0]},{SHAPE[1]},{SHAPE[2]}]",
+            "data.max_sequence_length=2",
+            "training.max_epochs=1",
+            "training.batch_size=2",
+            "training.accumulate_grad_batches=1",
+            "training.mixed_precision=false",
+            "training.num_workers=0",
+            f"hydra.run.dir={run_dir}",
+        ]
+
+        missing = _run_module(*overrides, f"data.anatomy_sidecar_path={tmp_path / 'none.json'}")
+        assert missing.returncode != 0
+        assert "anatomy sidecar not found" in missing.stderr
+
+        result = _run_module(*overrides, f"data.anatomy_sidecar_path={sidecar}")
+        assert result.returncode == 0, result.stderr
+        assert (run_dir / "best.pt").exists()
+        history = pd.read_csv(run_dir / "history.csv")
+        # The auxiliary loss actually ran: PB is not silently training as PA.
+        assert (history["train_anatomy"] > 0).all()
+
+    def test_a_resume_with_a_changed_model_is_refused(self, tmp_path: Path) -> None:
+        manifest_path = tmp_path / "manifest.csv"
+        _write_synthetic_manifest(manifest_path, tmp_path / "cohort")
+        run_dir = tmp_path / "experiments" / "baseline_single_scan" / "run1"
+        overrides = [
+            "oasis_dl.cli.train",
+            "experiment=baseline_single_scan",
+            "encoder=resnet18",
+            f"data.manifest_path={manifest_path}",
+            f"data.volume_shape=[{SHAPE[0]},{SHAPE[1]},{SHAPE[2]}]",
+            "data.max_sequence_length=2",
+            "training.max_epochs=1",
+            "training.batch_size=2",
+            "training.accumulate_grad_batches=1",
+            "training.mixed_precision=false",
+            "training.num_workers=0",
+            f"hydra.run.dir={run_dir}",
+        ]
+        assert _run_module(*overrides).returncode == 0
+
+        changed = _run_module(
+            *overrides, "training.resume=true", "model.classification_head.dropout=0.9"
         )
-        assert per_subject["partition"] == "test_per_subject"
+        assert changed.returncode != 0
+        assert "model.classification_head.dropout" in changed.stderr
+
+        same = _run_module(*overrides, "training.resume=true")
+        assert same.returncode == 0, same.stderr

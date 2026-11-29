@@ -62,33 +62,40 @@ def write_run_results(
     n_subjects: int,
     n_visits: int,
     intervals: Mapping[str, ConfidenceInterval] | None = None,
+    per_subject: tuple[ClassificationMetrics, Mapping[str, ConfidenceInterval]] | None = None,
+    evaluation_commit: str | None = None,
+    evaluation_dirty: bool | None = None,
 ) -> Path:
     """Record one run's measured result beside its provenance.
 
     The counterpart of :func:`collect_runs`: this is the only thing that writes what
     the table later reads, so a number in the report has exactly one origin.
 
+    Args:
+        per_subject: The same partition aggregated to one prediction per subject, with
+            its intervals. Kept in this one record so both aggregations reach the table.
+        evaluation_commit, evaluation_dirty: The checkout the evaluation ran from. The
+            provenance beside this file describes training; evaluation is code too.
+
     Returns:
         The path written.
     """
     run_dir.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "arm": arm,
         "partition": partition,
         "n_subjects": n_subjects,
         "n_visits": n_visits,
         "metrics": metrics.as_dict(),
-        "intervals": {
-            name: {
-                "point": interval.point,
-                "lower": interval.lower,
-                "upper": interval.upper,
-                "level": interval.level,
-                "n_resamples": interval.n_resamples,
-            }
-            for name, interval in (intervals or {}).items()
-        },
+        "intervals": _intervals_payload(intervals),
     }
+    if per_subject is not None:
+        payload["per_subject_metrics"] = per_subject[0].as_dict()
+        payload["per_subject_intervals"] = _intervals_payload(per_subject[1])
+    if evaluation_commit is not None:
+        payload["evaluation_commit"] = evaluation_commit
+    if evaluation_dirty is not None:
+        payload["evaluation_dirty"] = evaluation_dirty
     path = run_dir / RESULTS_FILENAME
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return path
@@ -120,6 +127,21 @@ class RunRecord:
     intervals: dict[str, dict[str, float]]
 
 
+def _intervals_payload(
+    intervals: Mapping[str, ConfidenceInterval] | None,
+) -> dict[str, dict[str, float | int]]:
+    return {
+        name: {
+            "point": interval.point,
+            "lower": interval.lower,
+            "upper": interval.upper,
+            "level": interval.level,
+            "n_resamples": interval.n_resamples,
+        }
+        for name, interval in (intervals or {}).items()
+    }
+
+
 def collect_runs(root: Path) -> list[RunRecord]:
     """Load every completed run beneath ``root``.
 
@@ -142,17 +164,34 @@ def collect_runs(root: Path) -> list[RunRecord]:
             continue
         provenance = json.loads(provenance_path.read_text())
         results = json.loads(results_path.read_text())
+        # Per-subject aggregation, when recorded, becomes its own metrics so the table
+        # shows both aggregations side by side rather than whichever reads better.
+        metrics = {str(k): float(v) for k, v in results["metrics"].items()}
+        metrics.update(
+            {
+                f"per_subject_{k}": float(v)
+                for k, v in results.get("per_subject_metrics", {}).items()
+            }
+        )
+        intervals = {str(k): dict(v) for k, v in results.get("intervals", {}).items()}
+        intervals.update(
+            {
+                f"per_subject_{k}": dict(v)
+                for k, v in results.get("per_subject_intervals", {}).items()
+            }
+        )
         records.append(
             RunRecord(
                 run_dir=run_dir,
                 arm=str(results.get("arm", provenance["experiment"])),
                 seed=int(provenance["seed"]),
                 commit=str(provenance["git_commit"]),
-                dirty=bool(provenance["git_dirty"]),
+                # Dirty if either training or evaluation ran from uncommitted code.
+                dirty=bool(provenance["git_dirty"]) or bool(results.get("evaluation_dirty")),
                 n_subjects=int(results["n_subjects"]),
                 n_visits=int(results["n_visits"]),
-                metrics={str(k): float(v) for k, v in results["metrics"].items()},
-                intervals={str(k): dict(v) for k, v in results.get("intervals", {}).items()},
+                metrics=metrics,
+                intervals=intervals,
             )
         )
 

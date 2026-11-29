@@ -13,6 +13,8 @@ defaults:
 name: oasis2_fallback
 root: ${paths.data_root}/raw/oasis2
 manifest_path: ${paths.data_root}/manifests/oasis2_cohort.csv
+# No anatomy sidecar is built for OASIS-2.
+anatomy_sidecar_path: null
 
 # No sampling: OASIS-2 has ~150 subjects, which is already below the ADR-0010 budget.
 sampling:

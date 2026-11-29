@@ -8,9 +8,11 @@ difference is recorded in the run and reported (docs/protocol/README.md).
 from __future__ import annotations
 
 import csv
+import json
 import math
 import random
-from collections.abc import Iterable
+import warnings
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,7 +25,12 @@ from torch.utils.data import DataLoader
 
 from oasis_dl.evaluation.metrics import compute_metrics
 from oasis_dl.training.losses import AnatomyTargetScaler
-from oasis_dl.utils.provenance import PROVENANCE_FILENAME, RunProvenance, git_commit
+from oasis_dl.utils.provenance import (
+    PROVENANCE_FILENAME,
+    RunProvenance,
+    git_commit,
+    git_is_dirty,
+)
 
 __all__ = [
     "TrainingConfig",
@@ -127,6 +134,7 @@ def train(
     standardize_anatomy: bool = False,
     provenance: RunProvenance | None = None,
     resume: bool = False,
+    run_config: Mapping[str, Any] | None = None,
 ) -> Path:
     """Train one arm and return the path of its best checkpoint.
 
@@ -147,12 +155,19 @@ def train(
             written at the end only ever describes runs that succeeded, which are the
             ones least in need of explaining. Not rewritten on resume — a resumed run
             is the same run continuing, and overwriting its start-of-run record with a
-            later timestamp would misreport when it actually started.
+            later timestamp would misreport when it actually started. The one exception:
+            resuming on a dirty checkout sets its ``git_dirty`` to true, because part of
+            the run then came from code that exists nowhere (ADR-0008).
         resume: Continue from ``output_dir/artifacts/last.pt`` if it exists. The
             checkpoint carries the config and commit it was written under; either
             changing is refused rather than silently continued under a budget or a
             codebase the earlier epochs were not trained under. With no checkpoint to
-            resume from, starts fresh exactly as ``resume=False`` would.
+            resume from, starts fresh exactly as ``resume=False`` would. A run that had
+            already stopped early resumes to a no-op rather than training past its stop.
+        run_config: The run's fully resolved configuration (model, encoder, data,
+            training), saved in ``last.pt`` and compared on resume. ``config`` alone
+            covers only the loop's own settings, so without this a resume would accept a
+            changed architecture, cohort or loss weight and report both halves as one run.
 
     Returns:
         Path to the checkpoint with the best validation metric.
@@ -193,7 +208,7 @@ def train(
 
     checkpoint = _load_last_checkpoint(last_path, device) if resume else None
     if checkpoint is not None:
-        _check_resume_compatible(checkpoint, config)
+        _check_resume_compatible(checkpoint, config, run_config)
         model.load_state_dict(checkpoint["model_state"])
         optimizer.load_state_dict(checkpoint["optimizer_state"])
         scaler.load_state_dict(checkpoint["scaler_state"])
@@ -202,7 +217,19 @@ def train(
         since_improvement = int(checkpoint["since_improvement"])
         anatomy_scaler = _scaler_from_state(checkpoint.get("anatomy_scaler"))
         _restore_rng_state(checkpoint["rng_state"])
-        history = _read_history(output_dir / HISTORY_FILENAME)
+        # Rows past the checkpoint come from an epoch whose last.pt was never written
+        # (a crash between the history write and the checkpoint write). That epoch runs
+        # again, so its stale row is dropped rather than recorded twice.
+        history = [
+            row
+            for row in _read_history(output_dir / HISTORY_FILENAME)
+            if row["epoch"] < start_epoch
+        ]
+        _record_dirty_resume(output_dir / PROVENANCE_FILENAME)
+        if since_improvement >= config.early_stopping_patience:
+            # The run had already stopped early; continuing would train epochs the
+            # uninterrupted run never trained, and could overwrite best.pt.
+            start_epoch = config.max_epochs
     else:
         # Before anything can fail. This is the whole reason provenance is captured at
         # the start of a run rather than written out with the results.
@@ -318,6 +345,7 @@ def train(
             since_improvement=since_improvement,
             anatomy_scaler=_scaler_state(anatomy_scaler),
             config=vars(config),
+            run_config=None if run_config is None else dict(run_config),
             git_commit=git_commit(),
             rng_state=_rng_state(),
         )
@@ -429,7 +457,11 @@ def _load_last_checkpoint(path: Path, device: torch.device) -> dict[str, Any] | 
     return torch.load(path, map_location=device, weights_only=False)
 
 
-def _check_resume_compatible(checkpoint: dict[str, Any], config: TrainingConfig) -> None:
+def _check_resume_compatible(
+    checkpoint: dict[str, Any],
+    config: TrainingConfig,
+    run_config: Mapping[str, Any] | None,
+) -> None:
     """Refuse a resume whose config or commit differs from the checkpoint's.
 
     Continuing under a different budget or hyperparameters would train the epochs
@@ -451,6 +483,19 @@ def _check_resume_compatible(checkpoint: dict[str, Any], config: TrainingConfig)
             f"and after the resume point were not trained under one budget."
         )
 
+    saved_run = checkpoint.get("run_config")
+    current_run = None if run_config is None else dict(run_config)
+    if saved_run != current_run:
+        differing = sorted(
+            key
+            for key in set(_flatten(saved_run)) | set(_flatten(current_run))
+            if _flatten(saved_run).get(key) != _flatten(current_run).get(key)
+        )
+        raise ValueError(
+            f"cannot resume: the config changed in {differing or ['run_config']}. The "
+            f"model, data and loss must be exactly those the checkpoint was trained under."
+        )
+
     saved_commit = checkpoint.get("git_commit")
     current_commit = git_commit()
     # "unknown" means git could not be read at the time; neither side can be trusted,
@@ -466,6 +511,39 @@ def _check_resume_compatible(checkpoint: dict[str, Any], config: TrainingConfig)
             f"change means the run's two halves do not share a commit to reproduce "
             f"from (ADR-0008)."
         )
+
+
+def _flatten(config: Mapping[str, Any] | None, prefix: str = "") -> dict[str, Any]:
+    """Nested config as dotted keys, so a refusal can name exactly what changed."""
+    flat: dict[str, Any] = {}
+    for key, value in (config or {}).items():
+        name = f"{prefix}{key}"
+        if isinstance(value, Mapping):
+            flat.update(_flatten(value, f"{name}."))
+        else:
+            flat[name] = value
+    return flat
+
+
+def _record_dirty_resume(provenance_path: Path) -> None:
+    """Mark the run dirty when it resumes on a checkout with uncommitted changes.
+
+    The commit check cannot see uncommitted edits, so a run started clean and resumed
+    dirty would otherwise be reported as reproducible from its commit (ADR-0008).
+    """
+    if not git_is_dirty():
+        return
+    warnings.warn(
+        "resuming on a dirty checkout: the run's provenance is now marked dirty, which "
+        "disqualifies it from a reported number (ADR-0008).",
+        stacklevel=3,
+    )
+    if not provenance_path.exists():
+        return
+    record = json.loads(provenance_path.read_text())
+    if not record.get("git_dirty", False):
+        record["git_dirty"] = True
+        provenance_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
 
 
 def _validation_loss(labels: list[int], scores: list[float]) -> float:
