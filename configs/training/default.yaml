@@ -25,3 +25,11 @@ class_weighting: balanced
 
 seed: 42
 deterministic: true
+
+# Continue from experiments/<experiment>/<timestamp>/artifacts/last.pt instead of
+# starting fresh. Set together with `hydra.run.dir=<the existing run's directory>` —
+# resuming into a *new* timestamped directory would have no checkpoint to find. Refused
+# if the resolved config (model, data, training; not evaluation) or the commit differs
+# from the one the checkpoint was written under. Resuming on a dirty checkout marks the
+# run dirty.
+resume: false

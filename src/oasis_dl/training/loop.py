@@ -8,12 +8,16 @@ difference is recorded in the run and reported (docs/protocol/README.md).
 from __future__ import annotations
 
 import csv
+import json
 import math
-from collections.abc import Iterable
+import random
+import warnings
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional
@@ -21,7 +25,12 @@ from torch.utils.data import DataLoader
 
 from oasis_dl.evaluation.metrics import compute_metrics
 from oasis_dl.training.losses import AnatomyTargetScaler
-from oasis_dl.utils.provenance import PROVENANCE_FILENAME, RunProvenance
+from oasis_dl.utils.provenance import (
+    PROVENANCE_FILENAME,
+    RunProvenance,
+    git_commit,
+    git_is_dirty,
+)
 
 __all__ = [
     "TrainingConfig",
@@ -31,6 +40,8 @@ __all__ = [
 ]
 
 HISTORY_FILENAME = "history.csv"
+ARTIFACTS_DIRNAME = "artifacts"
+LAST_CHECKPOINT_FILENAME = "last.pt"
 
 THRESHOLD_FREE_METRICS = frozenset({"roc_auc"})
 """Metrics early stopping may watch.
@@ -122,6 +133,8 @@ def train(
     device: torch.device | None = None,
     standardize_anatomy: bool = False,
     provenance: RunProvenance | None = None,
+    resume: bool = False,
+    run_config: Mapping[str, Any] | None = None,
 ) -> Path:
     """Train one arm and return the path of its best checkpoint.
 
@@ -140,13 +153,28 @@ def train(
         provenance: Written to ``output_dir`` **before the first batch** (ADR-0008), so
             a run that crashes still leaves a record of what was attempted. A record
             written at the end only ever describes runs that succeeded, which are the
-            ones least in need of explaining.
+            ones least in need of explaining. Not rewritten on resume — a resumed run
+            is the same run continuing, and overwriting its start-of-run record with a
+            later timestamp would misreport when it actually started. The one exception:
+            resuming on a dirty checkout sets its ``git_dirty`` to true, because part of
+            the run then came from code that exists nowhere (ADR-0008).
+        resume: Continue from ``output_dir/artifacts/last.pt`` if it exists. The
+            checkpoint carries the config and commit it was written under; either
+            changing is refused rather than silently continued under a budget or a
+            codebase the earlier epochs were not trained under. With no checkpoint to
+            resume from, starts fresh exactly as ``resume=False`` would. A run that had
+            already stopped early resumes to a no-op rather than training past its stop.
+        run_config: The run's fully resolved configuration (model, encoder, data,
+            training), saved in ``last.pt`` and compared on resume. ``config`` alone
+            covers only the loop's own settings, so without this a resume would accept a
+            changed architecture, cohort or loss weight and report both halves as one run.
 
     Returns:
         Path to the checkpoint with the best validation metric.
 
     Raises:
-        ValueError: If ``early_stopping_metric`` depends on a decision threshold.
+        ValueError: If ``early_stopping_metric`` depends on a decision threshold, or
+            ``resume`` is set and the checkpoint's config or commit does not match.
     """
     if config.early_stopping_metric not in THRESHOLD_FREE_METRICS:
         raise ValueError(
@@ -161,13 +189,6 @@ def train(
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
 
-    # Before anything can fail. This is the whole reason provenance is captured at the
-    # start of a run rather than written out with the results.
-    if provenance is not None:
-        provenance.write(output_dir / PROVENANCE_FILENAME)
-
-    anatomy_scaler = _fit_anatomy_scaler(train_loader) if standardize_anatomy else None
-
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay
     )
@@ -179,10 +200,44 @@ def train(
 
     best_value = -math.inf
     best_path = output_dir / BEST_CHECKPOINT_FILENAME
+    last_path = output_dir / ARTIFACTS_DIRNAME / LAST_CHECKPOINT_FILENAME
     since_improvement = 0
     history: list[dict[str, float]] = []
+    start_epoch = 0
+    anatomy_scaler: AnatomyTargetScaler | None = None
 
-    for epoch in range(config.max_epochs):
+    checkpoint = _load_last_checkpoint(last_path, device) if resume else None
+    if checkpoint is not None:
+        _check_resume_compatible(checkpoint, config, run_config)
+        model.load_state_dict(checkpoint["model_state"])
+        optimizer.load_state_dict(checkpoint["optimizer_state"])
+        scaler.load_state_dict(checkpoint["scaler_state"])
+        start_epoch = int(checkpoint["epoch"]) + 1
+        best_value = float(checkpoint["best_value"])
+        since_improvement = int(checkpoint["since_improvement"])
+        anatomy_scaler = _scaler_from_state(checkpoint.get("anatomy_scaler"))
+        _restore_rng_state(checkpoint["rng_state"])
+        # Rows past the checkpoint come from an epoch whose last.pt was never written
+        # (a crash between the history write and the checkpoint write). That epoch runs
+        # again, so its stale row is dropped rather than recorded twice.
+        history = [
+            row
+            for row in _read_history(output_dir / HISTORY_FILENAME)
+            if row["epoch"] < start_epoch
+        ]
+        _record_dirty_resume(output_dir / PROVENANCE_FILENAME)
+        if since_improvement >= config.early_stopping_patience:
+            # The run had already stopped early; continuing would train epochs the
+            # uninterrupted run never trained, and could overwrite best.pt.
+            start_epoch = config.max_epochs
+    else:
+        # Before anything can fail. This is the whole reason provenance is captured at
+        # the start of a run rather than written out with the results.
+        if provenance is not None:
+            provenance.write(output_dir / PROVENANCE_FILENAME)
+        anatomy_scaler = _fit_anatomy_scaler(train_loader) if standardize_anatomy else None
+
+    for epoch in range(start_epoch, config.max_epochs):
         # Augmentation must differ between epochs or it degenerates into fixed
         # preprocessing; the dataset owns that draw.
         set_epoch = getattr(getattr(train_loader, "dataset", None), "set_epoch", None)
@@ -276,8 +331,27 @@ def train(
             )
         else:
             since_improvement += 1
-            if since_improvement >= config.early_stopping_patience:
-                break
+
+        # After the best.pt decision, so last.pt's since_improvement/best_value are
+        # this epoch's final values — including on the epoch that triggers the break
+        # below, which is exactly the epoch a real interruption would land on.
+        _save_last_checkpoint(
+            last_path,
+            model_state=model.state_dict(),
+            optimizer_state=optimizer.state_dict(),
+            scaler_state=scaler.state_dict(),
+            epoch=epoch,
+            best_value=best_value,
+            since_improvement=since_improvement,
+            anatomy_scaler=_scaler_state(anatomy_scaler),
+            config=vars(config),
+            run_config=None if run_config is None else dict(run_config),
+            git_commit=git_commit(),
+            rng_state=_rng_state(),
+        )
+
+        if since_improvement >= config.early_stopping_patience:
+            break
 
     if not best_path.exists():
         # Every epoch was unmeasurable. The run still has to leave a checkpoint, or the
@@ -315,6 +389,163 @@ def _scaler_state(scaler: AnatomyTargetScaler | None) -> dict[str, list[float]] 
     return {"mean": scaler.mean.tolist(), "scale": scaler.scale.tolist()}
 
 
+def _scaler_from_state(state: dict[str, list[float]] | None) -> AnatomyTargetScaler | None:
+    """The inverse of :func:`_scaler_state`, for resuming without refitting.
+
+    Restored rather than refitted from ``train_loader`` again: the fit is deterministic
+    given the same training records, so refitting would agree — but trusting the
+    checkpoint is the one path that cannot drift if a future change makes it not.
+    """
+    if state is None:
+        return None
+    scaler = AnatomyTargetScaler()
+    scaler.mean = torch.tensor(state["mean"], dtype=torch.float32)
+    scaler.scale = torch.tensor(state["scale"], dtype=torch.float32)
+    return scaler
+
+
+def _rng_state() -> dict[str, Any]:
+    """Every generator a training step can draw from, so a resumed run draws the same
+    augmentation and dropout sequence an uninterrupted one would have."""
+    state = {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(),
+    }
+    if torch.cuda.is_available():
+        state["torch_cuda"] = torch.cuda.get_rng_state_all()
+    return state
+
+
+def _restore_rng_state(state: dict[str, Any]) -> None:
+    # Both generators require a CPU ByteTensor regardless of where the checkpoint was
+    # loaded — `_load_last_checkpoint`'s `map_location` moves every tensor in the file
+    # to the training device, RNG state included, and `set_rng_state` rejects anything
+    # else.
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"].cpu())
+    cuda_state = state.get("torch_cuda")
+    if cuda_state is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all([tensor.cpu() for tensor in cuda_state])
+
+
+def _save_last_checkpoint(path: Path, **payload: Any) -> None:
+    """Write the resume checkpoint atomically.
+
+    A crash mid-write must never leave a truncated ``last.pt`` that a later resume
+    loads as though it were complete. Writing to a sibling temp file and renaming it
+    into place is atomic on both POSIX and Windows (``os.replace``), so ``path`` is
+    always either the previous complete checkpoint or the new one, never a partial one.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(path.name + ".tmp")
+    torch.save(payload, tmp_path)
+    tmp_path.replace(path)
+
+
+def _load_last_checkpoint(path: Path, device: torch.device) -> dict[str, Any] | None:
+    """The resume checkpoint, or None when there is nothing to resume from.
+
+    ``weights_only=False``: unlike a pretrained checkpoint from outside the project
+    (:mod:`oasis_dl.models.encoder`), this file was written by this same loop in the
+    same run directory it is now being read from, and it carries the NumPy RNG state
+    tuple that ``weights_only=True``'s restricted unpickler refuses.
+    """
+    if not path.exists():
+        return None
+    return torch.load(path, map_location=device, weights_only=False)
+
+
+def _check_resume_compatible(
+    checkpoint: dict[str, Any],
+    config: TrainingConfig,
+    run_config: Mapping[str, Any] | None,
+) -> None:
+    """Refuse a resume whose config or commit differs from the checkpoint's.
+
+    Continuing under a different budget or hyperparameters would train the epochs
+    before and after the resume point under two different experiments and report them
+    as one run. Continuing at a different commit has the same problem ADR-0008 names
+    for a dirty checkout: the code that produced half the run would not exist anywhere.
+    """
+    saved_config = checkpoint.get("config", {})
+    current_config = vars(config)
+    if saved_config != current_config:
+        differing = sorted(
+            key
+            for key in set(saved_config) | set(current_config)
+            if saved_config.get(key) != current_config.get(key)
+        )
+        raise ValueError(
+            f"cannot resume: the config changed in {differing}. A resumed run must use "
+            f"the exact config its checkpoint was written under, or the epochs before "
+            f"and after the resume point were not trained under one budget."
+        )
+
+    saved_run = checkpoint.get("run_config")
+    current_run = None if run_config is None else dict(run_config)
+    if saved_run != current_run:
+        differing = sorted(
+            key
+            for key in set(_flatten(saved_run)) | set(_flatten(current_run))
+            if _flatten(saved_run).get(key) != _flatten(current_run).get(key)
+        )
+        raise ValueError(
+            f"cannot resume: the config changed in {differing or ['run_config']}. The "
+            f"model, data and loss must be exactly those the checkpoint was trained under."
+        )
+
+    saved_commit = checkpoint.get("git_commit")
+    current_commit = git_commit()
+    # "unknown" means git could not be read at the time; neither side can be trusted,
+    # so the check is skipped rather than refusing a resume no one could fix.
+    if (
+        saved_commit not in (None, "unknown")
+        and current_commit != "unknown"
+        and saved_commit != current_commit
+    ):
+        raise ValueError(
+            f"cannot resume: the checkpoint was written at commit {saved_commit[:7]} "
+            f"but the checkout is now at {current_commit[:7]}. Resuming across a code "
+            f"change means the run's two halves do not share a commit to reproduce "
+            f"from (ADR-0008)."
+        )
+
+
+def _flatten(config: Mapping[str, Any] | None, prefix: str = "") -> dict[str, Any]:
+    """Nested config as dotted keys, so a refusal can name exactly what changed."""
+    flat: dict[str, Any] = {}
+    for key, value in (config or {}).items():
+        name = f"{prefix}{key}"
+        if isinstance(value, Mapping):
+            flat.update(_flatten(value, f"{name}."))
+        else:
+            flat[name] = value
+    return flat
+
+
+def _record_dirty_resume(provenance_path: Path) -> None:
+    """Mark the run dirty when it resumes on a checkout with uncommitted changes.
+
+    The commit check cannot see uncommitted edits, so a run started clean and resumed
+    dirty would otherwise be reported as reproducible from its commit (ADR-0008).
+    """
+    if not git_is_dirty():
+        return
+    warnings.warn(
+        "resuming on a dirty checkout: the run's provenance is now marked dirty, which "
+        "disqualifies it from a reported number (ADR-0008).",
+        stacklevel=3,
+    )
+    if not provenance_path.exists():
+        return
+    record = json.loads(provenance_path.read_text())
+    if not record.get("git_dirty", False):
+        record["git_dirty"] = True
+        provenance_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+
+
 def _validation_loss(labels: list[int], scores: list[float]) -> float:
     """Unweighted BCE on the validation partition, for the history only.
 
@@ -334,6 +565,15 @@ def _write_history(path: Path, history: list[dict[str, float]]) -> None:
         writer = csv.DictWriter(handle, fieldnames=list(history[0]))
         writer.writeheader()
         writer.writerows(history)
+
+
+def _read_history(path: Path) -> list[dict[str, float]]:
+    """The inverse of :func:`_write_history`, so a resumed run appends rather than
+    overwrites the epochs an earlier process already recorded."""
+    if not path.exists():
+        return []
+    with path.open(newline="") as handle:
+        return [{key: float(value) for key, value in row.items()} for row in csv.DictReader(handle)]
 
 
 def evaluate_split(

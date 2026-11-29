@@ -4,6 +4,9 @@
 name: oasis3_longitudinal
 root: ${paths.data_root}/raw/oasis3
 manifest_path: ${paths.data_root}/manifests/oasis3_cohort.csv
+# Training-partition anatomy targets from FreeSurfer (ADR-0009), written by
+# `python -m oasis_dl.cli.build_anatomy`. Read by arm PB only.
+anatomy_sidecar_path: ${paths.data_root}/manifests/anatomy_targets_train.json
 
 # Only T1-weighted scans are downloaded. PET and CT are most of OASIS-3 by volume and
 # are unused by every arm.

@@ -273,3 +273,47 @@ class TestWriteRunResults:
             n_visits=2,
         )
         assert collect_runs(tmp_path)[0].intervals == {}
+
+    def test_per_subject_results_reach_the_table(self, tmp_path: Path) -> None:
+        """Both aggregations go in the report (configs/evaluation/default.yaml), so the
+        per-subject numbers must reach the generated table, not sit in a side file."""
+        run_dir = tmp_path / "B1_seed1"
+        _write_run(tmp_path, arm="B1", seed=1, roc_auc=0.0, results=False)
+        write_run_results(
+            run_dir,
+            arm="B1",
+            partition="test",
+            metrics=compute_metrics([0, 0, 1, 1], [0.1, 0.4, 0.35, 0.8], threshold=0.5),
+            n_subjects=2,
+            n_visits=4,
+            per_subject=(
+                compute_metrics([0, 1], [0.3, 0.7], threshold=0.5),
+                {
+                    "roc_auc": ConfidenceInterval(
+                        point=1.0, lower=0.5, upper=1.0, level=0.95, n_resamples=1000
+                    )
+                },
+            ),
+        )
+        record = collect_runs(tmp_path)[0]
+        assert record.metrics["roc_auc"] == pytest.approx(0.75)
+        assert record.metrics["per_subject_roc_auc"] == pytest.approx(1.0)
+        assert record.intervals["per_subject_roc_auc"]["lower"] == pytest.approx(0.5)
+        assert "per_subject_roc_auc" in set(results_table([record])["metric"])
+
+    def test_an_evaluation_from_a_dirty_checkout_marks_the_run_dirty(self, tmp_path: Path) -> None:
+        """Training provenance was clean, but the test numbers came from uncommitted
+        evaluation code, so the row is not reproducible from its commit (ADR-0008)."""
+        run_dir = tmp_path / "B1_seed1"
+        _write_run(tmp_path, arm="B1", seed=1, roc_auc=0.0, results=False, dirty=False)
+        write_run_results(
+            run_dir,
+            arm="B1",
+            partition="test",
+            metrics=compute_metrics([0, 1], [0.2, 0.9], threshold=0.5),
+            n_subjects=2,
+            n_visits=2,
+            evaluation_commit="a" * 40,
+            evaluation_dirty=True,
+        )
+        assert collect_runs(tmp_path)[0].dirty
