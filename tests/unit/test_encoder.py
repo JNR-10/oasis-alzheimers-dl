@@ -169,9 +169,7 @@ class TestMemoryFootprint:
                 get_process_memory_info.restype = wintypes.BOOL
 
                 counters = _ProcessMemoryCounters(cb=ctypes.sizeof(_ProcessMemoryCounters))
-                get_process_memory_info(
-                    get_current_process(), ctypes.byref(counters), counters.cb
-                )
+                get_process_memory_info(get_current_process(), ctypes.byref(counters), counters.cb)
                 return counters.PeakWorkingSetSize / 1024**2
 
             import resource

@@ -8,21 +8,31 @@ copy of "how to build it from cfg" is a second place that description could drif
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from omegaconf import DictConfig
 from torch.utils.data import DataLoader
 
+from oasis_dl.data.cohort import build_sequences
 from oasis_dl.data.dataset import VisitSequenceDataset, collate_sequences, single_scan_collate
 from oasis_dl.data.manifest import read_manifest
+from oasis_dl.data.splits import assign_sequences, check_no_leakage
+from oasis_dl.data.visits import visits_from_manifest
 from oasis_dl.models.arms import LongitudinalModel, SingleScanModel
 from oasis_dl.models.encoder import VisitEncoder
 from oasis_dl.models.heads import AnatomyHead, ClassificationHead
 from oasis_dl.models.temporal import TemporalAttention
 from oasis_dl.training.seed import seed_worker
-from oasis_dl.types import Partition, SubjectId, VisitSequence
+from oasis_dl.types import Partition, SubjectId, Visit, VisitSequence
 
-__all__ = ["COLLATE", "build_model", "make_loader", "partition_assignment"]
+__all__ = [
+    "build_model",
+    "make_loader",
+    "partition_assignment",
+    "partitioned_sequences",
+    "trains_anatomy",
+]
 
 COLLATE = {"single_scan": single_scan_collate, "sequence": collate_sequences}
 
@@ -40,6 +50,66 @@ def partition_assignment(manifest_path: Path) -> dict[SubjectId, Partition]:
         if partition:
             assignment[SubjectId(str(record["subject_id"]))] = Partition(partition)
     return assignment
+
+
+def trains_anatomy(cfg: DictConfig) -> bool:
+    """Whether the arm has an anatomy head (PB). The one place that decides it."""
+    return cfg.model.anatomy_head is not None
+
+
+def partitioned_sequences(
+    cfg: DictConfig, *, with_anatomy: bool = False
+) -> dict[Partition, list[VisitSequence]]:
+    """The frozen manifest as train / val / test sequences, checked for leakage.
+
+    Partitions are read back from the manifest, never redrawn (ADR-0001).
+
+    Args:
+        with_anatomy: Attach anatomy targets from ``cfg.data.anatomy_sidecar_path``,
+            restricted to the anatomy head's ``target_names``. A visit missing any of
+            them carries no targets: the head predicts a fixed vector, and a batch
+            cannot mix target sets.
+
+    Raises:
+        FileNotFoundError: If ``with_anatomy`` is set and the sidecar does not exist.
+            Training PB without targets would silently train PA.
+        ValueError: If ``target_names`` is not in sorted order. Batches stack targets in
+            sorted key order (``collate_sequences``), so any other order would pair each
+            head output with the wrong target.
+    """
+    manifest_path = Path(cfg.data.manifest_path)
+    sidecar = None
+    if with_anatomy:
+        raw = cfg.data.get("anatomy_sidecar_path")
+        sidecar = None if raw is None else Path(str(raw))
+        if sidecar is None or not sidecar.is_file():
+            raise FileNotFoundError(
+                f"anatomy sidecar not found at {sidecar}; build it with "
+                f"`python -m oasis_dl.cli.build_anatomy` or set data.anatomy_sidecar_path"
+            )
+    visits = visits_from_manifest(manifest_path, anatomy_sidecar_path=sidecar)
+    if with_anatomy:
+        names = [str(name) for name in cfg.model.anatomy_head.target_names]
+        if names != sorted(names):
+            raise ValueError(
+                f"model.anatomy_head.target_names must be sorted, got {names}: batches "
+                f"stack targets in sorted key order"
+            )
+        visits = [_restrict_anatomy(visit, names) for visit in visits]
+
+    sequences = build_sequences(visits, max_length=int(cfg.data.max_sequence_length))
+    grouped = assign_sequences(sequences, partition_assignment(manifest_path))
+    check_no_leakage(grouped)
+    return grouped
+
+
+def _restrict_anatomy(visit: Visit, names: list[str]) -> Visit:
+    targets = visit.anatomy_targets
+    if targets is None:
+        return visit
+    if not all(name in targets for name in names):
+        return replace(visit, anatomy_targets=None)
+    return replace(visit, anatomy_targets={name: targets[name] for name in names})
 
 
 def build_model(cfg: DictConfig) -> tuple[LongitudinalModel | SingleScanModel, object]:

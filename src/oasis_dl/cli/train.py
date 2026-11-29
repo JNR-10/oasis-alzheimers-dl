@@ -20,16 +20,19 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 import hydra
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 
 from oasis_dl.cli import CONFIG_PATH
-from oasis_dl.cli._common import build_model, make_loader, partition_assignment
-from oasis_dl.data.cohort import build_sequences
-from oasis_dl.data.splits import assign_sequences, check_no_leakage
-from oasis_dl.data.visits import visits_from_manifest
+from oasis_dl.cli._common import (
+    build_model,
+    make_loader,
+    partitioned_sequences,
+    trains_anatomy,
+)
 from oasis_dl.training.loop import TrainingConfig, pos_weight_from_labels, train
 from oasis_dl.training.losses import CombinedObjective
 from oasis_dl.training.seed import seed_everything
@@ -57,11 +60,8 @@ def main(cfg: DictConfig) -> None:
         config=OmegaConf.to_container(cfg, resolve=True),  # type: ignore[arg-type]
     )
 
-    visits = visits_from_manifest(manifest_path)
-    sequences = build_sequences(visits, max_length=int(cfg.data.max_sequence_length))
-    assignment = partition_assignment(manifest_path)
-    grouped = assign_sequences(sequences, assignment)
-    check_no_leakage(grouped)
+    is_pb = trains_anatomy(cfg)
+    grouped = partitioned_sequences(cfg, with_anatomy=is_pb)
     log.info(
         "train: %d sequences, val: %d sequences (test held out)",
         len(grouped[Partition.TRAIN]),
@@ -69,7 +69,6 @@ def main(cfg: DictConfig) -> None:
     )
 
     model, collate = build_model(cfg)
-    is_pb = arm == "PB"
 
     train_loader = make_loader(
         grouped[Partition.TRAIN],
@@ -116,9 +115,23 @@ def main(cfg: DictConfig) -> None:
         output_dir=output_dir,
         standardize_anatomy=is_pb,
         provenance=provenance,
-        resume=bool(cfg.training.get("resume", False)),
+        resume=bool(cfg.training.resume),
+        run_config=_resume_key(cfg),
     )
     log.info("best checkpoint: %s", best_path)
+
+
+def _resume_key(cfg: DictConfig) -> dict[str, Any]:
+    """Everything that shapes training, for the resume check: the resolved config
+    without the ``resume`` switch itself and without the evaluation settings, which
+    training never reads."""
+    resolved = OmegaConf.to_container(cfg, resolve=True)
+    assert isinstance(resolved, dict)
+    resolved.pop("evaluation", None)
+    training = resolved.get("training")
+    if isinstance(training, dict):
+        training.pop("resume", None)
+    return {str(key): value for key, value in resolved.items()}
 
 
 if __name__ == "__main__":

@@ -383,7 +383,9 @@ class TestAnatomyStandardizationUsesTrainingStatisticsOnly:
 
 
 @pytest.mark.requires_gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="exercises the model/target/mask device agreement on CUDA")
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="exercises the model/target/mask device agreement on CUDA"
+)
 class TestAnatomyStandardizationOnCuda:
     """Arm PB moves the whole batch to CUDA before the objective ever sees it (#8), so
     the anatomy term's prediction, standardized target, and mask must already agree on
@@ -398,7 +400,11 @@ class TestAnatomyStandardizationOnCuda:
         train(
             model=_AnatomyModel([PERFECT]),
             train_loader=_loader(
-                [TestAnatomyStandardizationUsesTrainingStatisticsOnly._batch_with_targets(4.0, 40.0)],
+                [
+                    TestAnatomyStandardizationUsesTrainingStatisticsOnly._batch_with_targets(
+                        4.0, 40.0
+                    )
+                ],
                 list(TestAnatomyStandardizationUsesTrainingStatisticsOnly.TRAINING),
             ),
             val_loader=_loader([_batch(LABELS)]),
@@ -613,16 +619,33 @@ class TestResumability:
         settings.update(overrides)
         return TrainingConfig(**settings)  # type: ignore[arg-type]
 
+    @pytest.fixture(autouse=True)
+    def _clean_checkout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Resume marks a run dirty on a dirty checkout; pin the checkout state so these
+        # tests do not depend on whether the developer's tree has uncommitted edits.
+        monkeypatch.setattr("oasis_dl.training.loop.git_is_dirty", lambda: False)
+
+    @staticmethod
+    def _shuffled_batches() -> DataLoader[SequenceBatch]:
+        # Several batches, shuffled each epoch: the order is drawn from torch's global
+        # RNG, so a resume that failed to restore it would see a different order.
+        batches = [_batch([0, 1]), _batch([1, 0, 1]), _batch([0, 0, 1, 1])]
+        return DataLoader(_Batches(batches), batch_size=None, shuffle=True)
+
     def test_an_interrupted_and_resumed_run_matches_an_uninterrupted_one(
         self, tmp_path: Path
     ) -> None:
-        config = self._config(5)
+        # Validation is always perfect, so epoch 0 is the best and patience 3 stops the
+        # run after epoch 3. The crash lands after epoch 1, when the early-stopping
+        # counter is already 1: a resume that reset it would train one epoch too many.
+        config = self._config(10, early_stopping_patience=3)
+        batches_per_epoch = 3
 
         torch.manual_seed(123)
         reference = _StochasticModel(train_logit=0.3)
         train(
             model=reference,
-            train_loader=_loader([_batch(LABELS)]),
+            train_loader=self._shuffled_batches(),
             val_loader=_loader([_batch(LABELS)]),
             objective=CombinedObjective(),
             config=config,
@@ -631,27 +654,29 @@ class TestResumability:
 
         torch.manual_seed(123)
         run_dir = tmp_path / "resumed"
-        # The "interruption": killed partway through the same 5-epoch budget the
-        # reference run completed in one pass, after checkpointing 2 of them.
-        crashing = _CrashAfterNTrainingSteps(crash_after=2, train_logit=0.3)
+        # The "interruption": killed partway through the same budget the reference run
+        # completed in one pass, after checkpointing 2 epochs.
+        crashing = _CrashAfterNTrainingSteps(crash_after=2 * batches_per_epoch, train_logit=0.3)
         with pytest.raises(RuntimeError, match="simulated interruption"):
             train(
                 model=crashing,
-                train_loader=_loader([_batch(LABELS)]),
+                train_loader=self._shuffled_batches(),
                 val_loader=_loader([_batch(LABELS)]),
                 objective=CombinedObjective(),
                 config=config,
                 output_dir=run_dir,
             )
         assert (run_dir / "artifacts" / "last.pt").exists()
+        assert len(_history(run_dir)) == 2
 
         # A second process: a fresh model, same config, resumed from the checkpoint the
         # first one left — not the same Python object, since a real restart would not
-        # have one either.
+        # have one either. The global RNG is deliberately left wherever the crash put
+        # it; restoring it is the checkpoint's job.
         resumed = _StochasticModel(train_logit=0.3)
         train(
             model=resumed,
-            train_loader=_loader([_batch(LABELS)]),
+            train_loader=self._shuffled_batches(),
             val_loader=_loader([_batch(LABELS)]),
             objective=CombinedObjective(),
             config=config,
@@ -660,6 +685,124 @@ class TestResumability:
         )
 
         torch.testing.assert_close(reference.weight.detach().cpu(), resumed.weight.detach().cpu())
+        assert len(_history(tmp_path / "uninterrupted")) == 4
+        assert _history(run_dir) == _history(tmp_path / "uninterrupted")
+
+    def test_resuming_an_early_stopped_run_trains_nothing(self, tmp_path: Path) -> None:
+        """A run that already stopped early must not train past its stop on resume, and
+        must not overwrite its best checkpoint."""
+        config = self._config(10, early_stopping_patience=2)
+        best = train(
+            model=_StochasticModel(),
+            train_loader=_loader([_batch(LABELS)]),
+            val_loader=_loader([_batch(LABELS)]),
+            objective=CombinedObjective(),
+            config=config,
+            output_dir=tmp_path,
+        )
+        history = _history(tmp_path)
+        best_bytes = best.read_bytes()
+        assert len(history) == 3
+
+        train(
+            model=_StochasticModel(),
+            train_loader=_loader([_batch(LABELS)]),
+            val_loader=_loader([_batch(LABELS)]),
+            objective=CombinedObjective(),
+            config=config,
+            output_dir=tmp_path,
+            resume=True,
+        )
+        assert _history(tmp_path) == history
+        assert best.read_bytes() == best_bytes
+
+    def test_a_history_row_past_the_checkpoint_is_not_recorded_twice(self, tmp_path: Path) -> None:
+        """A crash between writing an epoch's history row and its last.pt leaves a row
+        the checkpoint does not cover. That epoch runs again on resume; its row must
+        not appear twice."""
+        config = self._config(4)
+        crashing = _CrashAfterNTrainingSteps(crash_after=2)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            train(
+                model=crashing,
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=config,
+                output_dir=tmp_path,
+            )
+        history_path = tmp_path / "history.csv"
+        rows = history_path.read_text().splitlines()
+        stale = rows[-1].split(",", 1)[1]
+        history_path.write_text("\n".join([*rows, f"2.0,{stale}"]) + "\n")
+
+        train(
+            model=_StochasticModel(),
+            train_loader=_loader([_batch(LABELS)]),
+            val_loader=_loader([_batch(LABELS)]),
+            objective=CombinedObjective(),
+            config=config,
+            output_dir=tmp_path,
+            resume=True,
+        )
+        assert [float(row["epoch"]) for row in _history(tmp_path)] == [0.0, 1.0, 2.0, 3.0]
+
+    def test_a_model_or_data_config_change_is_refused(self, tmp_path: Path) -> None:
+        """The loop's own settings are not the whole run: a changed architecture, cohort
+        or loss weight must be refused too, via the resolved run config."""
+        crashing = _CrashAfterNTrainingSteps(crash_after=1)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            train(
+                model=crashing,
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=self._config(5),
+                output_dir=tmp_path,
+                run_config={"model": {"dropout": 0.1}, "data": {"manifest_path": "a.csv"}},
+            )
+        with pytest.raises(ValueError, match=r"model\.dropout"):
+            train(
+                model=_StochasticModel(),
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=self._config(5),
+                output_dir=tmp_path,
+                resume=True,
+                run_config={"model": {"dropout": 0.2}, "data": {"manifest_path": "a.csv"}},
+            )
+
+    def test_resuming_on_a_dirty_checkout_marks_the_run_dirty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The commit check cannot see uncommitted edits. A run started clean and resumed
+        dirty must not be reported as reproducible from its commit (ADR-0008)."""
+        record = TestProvenanceIsWrittenAtRunStart._record()
+        assert not record.git_dirty
+        crashing = _CrashAfterNTrainingSteps(crash_after=1)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            train(
+                model=crashing,
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=self._config(3),
+                output_dir=tmp_path,
+                provenance=record,
+            )
+        monkeypatch.setattr("oasis_dl.training.loop.git_is_dirty", lambda: True)
+        with pytest.warns(UserWarning, match="dirty checkout"):
+            train(
+                model=_StochasticModel(),
+                train_loader=_loader([_batch(LABELS)]),
+                val_loader=_loader([_batch(LABELS)]),
+                objective=CombinedObjective(),
+                config=self._config(3),
+                output_dir=tmp_path,
+                resume=True,
+            )
+        assert json.loads((tmp_path / "provenance.json").read_text())["git_dirty"] is True
 
     def test_resuming_with_no_checkpoint_starts_fresh(self, tmp_path: Path) -> None:
         """``resume=True`` on a run that never checkpointed is just a fresh run."""

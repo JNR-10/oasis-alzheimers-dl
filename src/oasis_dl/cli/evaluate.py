@@ -9,7 +9,9 @@ partition and is applied unchanged (docs/protocol/evaluation.md).
 
 from __future__ import annotations
 
+import csv
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
 import hydra
@@ -17,17 +19,17 @@ import torch
 from omegaconf import DictConfig
 
 from oasis_dl.cli import CONFIG_PATH
-from oasis_dl.cli._common import build_model, make_loader, partition_assignment
-from oasis_dl.data.cohort import build_sequences
-from oasis_dl.data.splits import assign_sequences, check_no_leakage
-from oasis_dl.data.visits import visits_from_manifest
-from oasis_dl.evaluation.bootstrap import bootstrap_metrics
+from oasis_dl.cli._common import build_model, make_loader, partitioned_sequences
+from oasis_dl.evaluation.bootstrap import ConfidenceInterval, bootstrap_metrics
 from oasis_dl.evaluation.metrics import aggregate_by_subject, compute_metrics, select_threshold
-from oasis_dl.evaluation.reporting import write_run_results
-from oasis_dl.training.loop import evaluate_split
+from oasis_dl.evaluation.reporting import RESULTS_FILENAME, write_run_results
+from oasis_dl.training.loop import ARTIFACTS_DIRNAME, evaluate_split
 from oasis_dl.types import Partition
+from oasis_dl.utils.provenance import git_commit, git_is_dirty
 
 log = logging.getLogger(__name__)
+
+PREDICTIONS_FILENAME = "test_predictions.csv"
 
 
 @hydra.main(version_base=None, config_path=CONFIG_PATH, config_name="config")
@@ -43,13 +45,18 @@ def main(cfg: DictConfig) -> None:
     log.info("bootstrap: %s resamples, seed %s", cfg.evaluation.n_resamples, cfg.evaluation.seed)
 
     arm = str(cfg.experiment.arm)
-    manifest_path = Path(cfg.data.manifest_path)
+    run_dir = checkpoint.parent
+    results_path = run_dir / RESULTS_FILENAME
+    if results_path.exists():
+        # Control 3: the test partition is read once per arm. A second evaluation is a
+        # second look at test; if one is genuinely needed, deleting the old result is a
+        # deliberate, visible act rather than a silent overwrite.
+        raise FileExistsError(
+            f"{results_path} already exists: this run's test partition has been read. "
+            f"Delete it deliberately if a re-evaluation is justified."
+        )
 
-    visits = visits_from_manifest(manifest_path)
-    sequences = build_sequences(visits, max_length=int(cfg.data.max_sequence_length))
-    assignment = partition_assignment(manifest_path)
-    grouped = assign_sequences(sequences, assignment)
-    check_no_leakage(grouped)
+    grouped = partitioned_sequences(cfg)
 
     model, collate = build_model(cfg)
     # weights_only=False: this checkpoint is oasis_dl.training.loop's own best.pt, not
@@ -59,12 +66,12 @@ def main(cfg: DictConfig) -> None:
     log.info("loaded checkpoint from epoch %s", state.get("epoch"))
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    batch_size = int(cfg.training.batch_size)
 
     # Validation chooses the threshold. Never the test partition — that is what would
     # turn test into a tuning set.
     val_loader = make_loader(
-        grouped[Partition.VAL], collate=collate, batch_size=int(cfg.training.batch_size),
-        training=False,
+        grouped[Partition.VAL], collate=collate, batch_size=batch_size, training=False
     )
     val_labels, val_scores, _ = evaluate_split(model, val_loader, device)
     threshold = select_threshold(
@@ -74,43 +81,63 @@ def main(cfg: DictConfig) -> None:
 
     # The one read of the test partition for this arm, after the threshold is fixed.
     test_loader = make_loader(
-        grouped[Partition.TEST], collate=collate, batch_size=int(cfg.training.batch_size),
-        training=False,
+        grouped[Partition.TEST], collate=collate, batch_size=batch_size, training=False
     )
     labels, scores, subjects = evaluate_split(model, test_loader, device)
+    _write_predictions(run_dir / ARTIFACTS_DIRNAME / PREDICTIONS_FILENAME, labels, scores, subjects)
 
-    n_resamples = int(cfg.evaluation.n_resamples)
-    level = float(cfg.evaluation.confidence_level)
-    seed = int(cfg.evaluation.seed)
-    run_dir = checkpoint.parent
-
-    if bool(cfg.evaluation.report_per_visit):
-        metrics = compute_metrics(labels, scores, threshold=threshold)
-        intervals = bootstrap_metrics(
-            labels, scores, subjects, threshold=threshold,
-            n_resamples=n_resamples, level=level, seed=seed,
+    def bootstrap(
+        y_true: Sequence[int], y_score: Sequence[float], ids: Sequence[str]
+    ) -> dict[str, ConfidenceInterval]:
+        # Resamples subjects, never visits, for both aggregations.
+        return bootstrap_metrics(
+            y_true,
+            y_score,
+            ids,
+            threshold=threshold,
+            n_resamples=int(cfg.evaluation.n_resamples),
+            level=float(cfg.evaluation.confidence_level),
+            seed=int(cfg.evaluation.seed),
         )
-        path = write_run_results(
-            run_dir, arm=arm, partition="test", metrics=metrics,
-            n_subjects=len(set(subjects)), n_visits=len(labels), intervals=intervals,
-        )
-        log.info("per-visit roc_auc: %s -> %s", intervals["roc_auc"], path)
 
+    metrics = compute_metrics(labels, scores, threshold=threshold)
+    intervals = bootstrap(labels, scores, subjects)
+
+    per_subject = None
     if bool(cfg.evaluation.report_per_subject):
         subject_labels, subject_scores, subject_ids = aggregate_by_subject(labels, scores, subjects)
-        subject_metrics = compute_metrics(subject_labels, subject_scores, threshold=threshold)
-        subject_intervals = bootstrap_metrics(
-            subject_labels, subject_scores, subject_ids, threshold=threshold,
-            n_resamples=n_resamples, level=level, seed=seed,
+        per_subject = (
+            compute_metrics(subject_labels, subject_scores, threshold=threshold),
+            bootstrap(subject_labels.tolist(), subject_scores.tolist(), subject_ids),
         )
-        # A sibling of the per-visit result, under artifacts/ like every other
-        # by-product of a run — not a second provenance-bearing run record.
-        path = write_run_results(
-            run_dir / "artifacts" / "per_subject", arm=arm, partition="test_per_subject",
-            metrics=subject_metrics, n_subjects=len(subject_ids), n_visits=len(subject_ids),
-            intervals=subject_intervals,
-        )
-        log.info("per-subject roc_auc: %s -> %s", subject_intervals["roc_auc"], path)
+
+    # Beside provenance.json, where collect_runs reads it: per-visit and per-subject in
+    # one record, so both reach the generated table (configs/evaluation/default.yaml).
+    path = write_run_results(
+        run_dir,
+        arm=arm,
+        partition="test",
+        metrics=metrics,
+        n_subjects=len(set(subjects)),
+        n_visits=len(labels),
+        intervals=intervals,
+        per_subject=per_subject,
+        evaluation_commit=git_commit(),
+        evaluation_dirty=git_is_dirty(),
+    )
+    log.info("test roc_auc: %s -> %s", intervals["roc_auc"], path)
+
+
+def _write_predictions(
+    path: Path, labels: list[int], scores: list[float], subjects: list[str]
+) -> None:
+    """One row per test target visit. Under the run's gitignored artifacts/ folder,
+    because it carries subject identifiers."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["subject_id", "label", "score"])
+        writer.writerows(zip(subjects, labels, scores, strict=True))
 
 
 if __name__ == "__main__":
