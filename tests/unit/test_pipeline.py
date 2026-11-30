@@ -29,8 +29,14 @@ def _synthetic_brain(path: Path, shape: tuple[int, int, int] = (64, 64, 64)) -> 
     """
     rng = np.random.default_rng(0)
     data = np.zeros(shape, dtype=np.float32)
-    # faint "skull" shell so N4/otsu have something outside the brain
-    data[2:-2, 2:-2, 2:-2] = 30.0
+    # Faint "skull" shell so N4/otsu have something outside the brain. A wide zero
+    # margin keeps resampling's edge interpolation from diluting the otsu-strip
+    # percentile with partial-intensity voxels (the registration fix changed the
+    # fitted transform's exact sub-voxel position, which a thin margin used to expose).
+    # The shell stays a clear minority of nonzero voxels (otherwise the otsu
+    # percentile sits right at the shell/core boundary, where interpolation dilution
+    # from any registration can tip it either way).
+    data[14:-14, 14:-14, 14:-14] = 30.0
     data[16:48, 16:48, 16:48] = 200.0 + rng.normal(0, 5, size=(32, 32, 32))
     aff = np.eye(4)
     nib.save(nib.Nifti1Image(data, aff), path)
@@ -40,7 +46,7 @@ def _synthetic_brain(path: Path, shape: tuple[int, int, int] = (64, 64, 64)) -> 
 def _template(path: Path) -> Path:
     # Same grid size as the synthetic head so rigid registration stays well-posed in tests.
     data = np.zeros((64, 64, 64), dtype=np.float32)
-    data[2:-2, 2:-2, 2:-2] = 25.0
+    data[14:-14, 14:-14, 14:-14] = 25.0
     data[16:48, 16:48, 16:48] = 150.0
     nib.save(nib.Nifti1Image(data, np.eye(4)), path)
     return path
@@ -141,6 +147,7 @@ class TestPreprocessSession:
             volume_shape=(32, 32, 32),
             template_path=template,
             allow_dev_skull_strip=True,
+            brain_extraction="otsu",
             registration_iterations=20,
         )
         reference = SubjectReference.in_directory(tmp_path / "reference")
@@ -192,6 +199,7 @@ class TestPreprocessSession:
             volume_shape=(32, 32, 32),
             template_path=template,
             allow_dev_skull_strip=True,
+            brain_extraction="otsu",
             registration_iterations=20,
         )
         reference = SubjectReference.in_directory(tmp_path / "reference")
@@ -240,6 +248,7 @@ class TestPreprocessSession:
             volume_shape=(32, 32, 32),
             template_path=template,
             allow_dev_skull_strip=True,
+            brain_extraction="otsu",
             registration_iterations=20,
         )
         checkpoint = tmp_path / "checkpoint"
@@ -266,6 +275,7 @@ class TestPreprocessSession:
             template_path=template,
             registration_target="template",
             allow_dev_skull_strip=True,
+            brain_extraction="otsu",
             registration_iterations=20,
         )
         normal = tmp_path / "normal.nii.gz"
@@ -293,6 +303,54 @@ class TestPreprocessSession:
         assert result[0].stage is Stage.BIAS_CORRECT
         assert not result[0].succeeded
 
+    def test_orient_rejects_a_file_with_no_orientation_in_its_header(self, tmp_path: Path) -> None:
+        """qform_code and sform_code both 0 means the file never claimed an orientation —
+        nibabel's affine is a guessed fallback, not metadata (found via a real raw
+        session in the cohort whose header is exactly this)."""
+        from oasis_dl.preprocessing import pipeline
+
+        raw = tmp_path / "no_orientation.nii.gz"
+        hdr = nib.Nifti1Header()
+        hdr.set_data_shape((8, 8, 8))
+        hdr.set_data_dtype(np.float32)
+        hdr.set_qform(None, code=0)
+        hdr.set_sform(None, code=0)
+        img = nib.Nifti1Image(np.ones((8, 8, 8), dtype=np.float32), None, header=hdr)
+        nib.save(img, raw)
+        result = pipeline._stage_orient(raw, tmp_path / "oriented.nii.gz")
+        assert not result.succeeded
+        assert result.message == "no orientation in header"
+
+    @pytest.mark.parametrize(
+        ("shape", "zooms", "reason"),
+        [
+            ((256, 256, 1), (1.0, 1.0, 1.0), "not a 3D volume"),
+            ((256, 256), (1.0, 1.0), "not a 3D volume"),
+            ((176, 256, 20), (1.0, 1.0, 12.0), "coarser than 3.0 mm"),
+        ],
+    )
+    def test_orient_rejects_a_slice_or_a_thick_slice_scan(
+        self, tmp_path: Path, shape: tuple[int, ...], zooms: tuple[float, ...], reason: str
+    ) -> None:
+        """A single slice, or slices 12 mm thick, were found among the real raw scans.
+        Neither can become a 96^3 brain comparable to the rest, so both fail up front."""
+        from oasis_dl.preprocessing import pipeline
+
+        raw = tmp_path / "odd.nii.gz"
+        img = nib.Nifti1Image(np.ones(shape, dtype=np.float32), np.eye(4))
+        img.header.set_zooms(zooms)
+        nib.save(img, raw)
+        result = pipeline._stage_orient(raw, tmp_path / "oriented.nii.gz")
+        assert not result.succeeded
+        assert reason in result.message
+
+    def test_a_normal_t1w_header_has_no_problem(self) -> None:
+        from oasis_dl.preprocessing.pipeline import raw_scan_problem
+
+        img = nib.Nifti1Image(np.zeros((176, 256, 256), dtype=np.float32), np.eye(4))
+        img.header.set_zooms((1.2, 1.0, 1.0))
+        assert raw_scan_problem(img) is None
+
     def test_stage_order_registers_before_brain_extract(self, tmp_path: Path) -> None:
         raw = _synthetic_brain(tmp_path / "raw.nii.gz")
         template = _template(tmp_path / "template.nii.gz")
@@ -300,6 +358,7 @@ class TestPreprocessSession:
             volume_shape=(32, 32, 32),
             template_path=template,
             allow_dev_skull_strip=True,
+            brain_extraction="otsu",
             registration_iterations=20,
         )
         results = preprocess_session(raw, tmp_path / "out.nii.gz", cfg)
@@ -314,6 +373,7 @@ class TestPreprocessSession:
             volume_shape=(32, 32, 32),
             template_path=template,
             allow_dev_skull_strip=True,
+            brain_extraction="otsu",
             registration_iterations=20,
         )
         results = preprocess_session(raw, out, cfg)
@@ -325,6 +385,7 @@ class TestPreprocessSession:
         cfg = PreprocessingConfig(
             template_path=tmp_path / "missing_template.nii.gz",
             allow_dev_skull_strip=True,
+            brain_extraction="otsu",
         )
         results = preprocess_session(tmp_path / "absent.nii.gz", tmp_path / "out.nii.gz", cfg)
         assert results
@@ -343,15 +404,21 @@ class TestPreprocessSession:
         assert zooms[2] == pytest.approx(162 / 96, rel=1e-4)
 
 
-def _head(shape: tuple[int, int, int] = (48, 48, 48)) -> np.ndarray:
+def _head(shape: tuple[int, int, int] = (64, 64, 64)) -> np.ndarray:
     """A smooth ellipsoid with an off-centre bright block, so rotation is visible.
 
     Includes a faint extracranial shell so register-before-strip (BrainIAC order) still
-    leaves non-zero brain voxels after the Otsu fallback.
+    leaves non-zero brain voxels after the Otsu fallback. The box is wider than the
+    shell needs so resampling's edge interpolation (registration moves the content a
+    little, even when correctly aligned) has margin to dissipate in before reaching the
+    array boundary — a 48-voxel box left only 1 voxel of margin, which the registration
+    fix's slightly different sub-voxel result was enough to spill over. The shell is
+    also kept a clear minority of nonzero voxels, otherwise the otsu percentile sits
+    right at the shell/core boundary, where that same dilution can tip it either way.
     """
     z, y, x = np.indices(shape, dtype=np.float32)
     cz, cy, cx = (s // 2 for s in shape)
-    shell = ((x - cx) / 20) ** 2 + ((y - cy) / 22) ** 2 + ((z - cz) / 18) ** 2 <= 1
+    shell = ((x - cx) / 17) ** 2 + ((y - cy) / 20) ** 2 + ((z - cz) / 16) ** 2 <= 1
     inside = ((x - cx) / 14) ** 2 + ((y - cy) / 18) ** 2 + ((z - cz) / 12) ** 2 <= 1
     data = np.zeros(shape, dtype=np.float32)
     data[shell] = 40.0
@@ -387,7 +454,7 @@ class TestWithinSubjectRegistration:
         # the first. In the right order the correlation is about 0.9997; with the two
         # transforms composed in the wrong order it falls to about 0.986.
         data = _head()
-        centre = _shift(-24, -24, -24)
+        centre = _shift(-32, -32, -32)
         nib.save(nib.Nifti1Image(data, centre), tmp_path / "template.nii.gz")
         first = _shift(4, -3, 2) @ _rotate_z(8) @ centre
         second = _shift(-3, 5, 1) @ _rotate_z(-10) @ first
@@ -397,7 +464,11 @@ class TestWithinSubjectRegistration:
             volume_shape=(32, 32, 32),
             template_path=tmp_path / "template.nii.gz",
             allow_dev_skull_strip=True,
-            registration_iterations=40,
+            brain_extraction="otsu",
+            # Properly scaled rotation/translation steps converge more conservatively
+            # than the pre-fix unscaled optimizer; this test's tight correlation bar
+            # needs a larger budget to reach it (plateaus around 0.998 by 500 iters).
+            registration_iterations=500,
         )
         reference = SubjectReference.in_directory(tmp_path / "reference")
 
@@ -421,12 +492,45 @@ class TestWithinSubjectRegistration:
         assert "subject reference" in register.message
         assert _correlation(tmp_path / "first_out.nii.gz", tmp_path / "second_out.nii.gz") > 0.995
 
+    def test_registration_aligns_a_head_off_centre_in_its_field_of_view(
+        self, tmp_path: Path
+    ) -> None:
+        """Regression test for the bug visual QC caught on real subjects: every stage
+        reported success while the head came out rotated. Real scans place the head
+        off-centre in a larger field of view (the neck below it). The old registration
+        started from the centre of the image box rather than the head, and took steps
+        in radians and millimetres as if they were one unit; on this input it ends far
+        from the template (correlation about -0.07). Fixed by the MOMENTS initializer
+        and ``SetOptimizerScalesFromPhysicalShift`` in ``_rigid_transform``."""
+        import SimpleITK as sitk  # noqa: N813
+
+        from oasis_dl.preprocessing.pipeline import _rigid_transform
+
+        head = _head()
+        nib.save(nib.Nifti1Image(head, _shift(-32, -32, -32)), tmp_path / "template.nii.gz")
+        field = np.zeros((128, 128, 128), dtype=np.float32)
+        field[0:64, 32:96, 32:96] = head  # at one edge of the box, not its centre
+        visit = nib.Nifti1Image(field, _rotate_z(15) @ _shift(-64, -64, -64))
+        nib.save(visit, tmp_path / "visit.nii.gz")
+
+        template_img = sitk.ReadImage(str(tmp_path / "template.nii.gz"), sitk.sitkFloat32)
+        visit_img = sitk.ReadImage(str(tmp_path / "visit.nii.gz"), sitk.sitkFloat32)
+        transform = _rigid_transform(template_img, visit_img, iterations=80)
+        resampled = sitk.Resample(
+            visit_img, template_img, transform, sitk.sitkLinear, 0.0, sitk.sitkFloat32
+        )
+        aligned = sitk.GetArrayFromImage(resampled)
+        expected = sitk.GetArrayFromImage(template_img)
+        correlation = float(np.corrcoef(aligned.ravel(), expected.ravel())[0, 1])
+        assert correlation > 0.95
+
     def test_missing_reference_fails_the_register_stage(self, tmp_path: Path) -> None:
         raw = _synthetic_brain(tmp_path / "raw.nii.gz")
         cfg = PreprocessingConfig(
             volume_shape=(32, 32, 32),
             template_path=_template(tmp_path / "template.nii.gz"),
             allow_dev_skull_strip=True,
+            brain_extraction="otsu",
         )
         results = preprocess_session(
             raw,
@@ -451,7 +555,9 @@ class TestWithinSubjectRegistration:
         self, tmp_path: Path, target: str, use: bool, save: bool
     ) -> None:
         reference = SubjectReference.in_directory(tmp_path / "reference")
-        cfg = PreprocessingConfig(registration_target=target, allow_dev_skull_strip=True)
+        cfg = PreprocessingConfig(
+            registration_target=target, allow_dev_skull_strip=True, brain_extraction="otsu"
+        )
         with pytest.raises(ValueError):
             preprocess_session(
                 tmp_path / "raw.nii.gz",
@@ -519,6 +625,7 @@ class TestRegistrationStudyPreparation:
             volume_shape=(32, 32, 32),
             template_path=_template(tmp_path / "template.nii.gz"),
             allow_dev_skull_strip=True,
+            brain_extraction="otsu",
             registration_iterations=20,
         )
         kwargs = {
@@ -571,6 +678,7 @@ class TestRegistrationStudyPreparation:
                 volume_shape=(32, 32, 32),
                 template_path=template,
                 allow_dev_skull_strip=True,
+                brain_extraction="otsu",
                 registration_iterations=20,
             ),
         )
