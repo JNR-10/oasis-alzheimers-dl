@@ -303,9 +303,7 @@ class TestPreprocessSession:
         assert result[0].stage is Stage.BIAS_CORRECT
         assert not result[0].succeeded
 
-    def test_orient_rejects_a_file_with_no_orientation_in_its_header(
-        self, tmp_path: Path
-    ) -> None:
+    def test_orient_rejects_a_file_with_no_orientation_in_its_header(self, tmp_path: Path) -> None:
         """qform_code and sform_code both 0 means the file never claimed an orientation —
         nibabel's affine is a guessed fallback, not metadata (found via a real raw
         session in the cohort whose header is exactly this)."""
@@ -322,6 +320,36 @@ class TestPreprocessSession:
         result = pipeline._stage_orient(raw, tmp_path / "oriented.nii.gz")
         assert not result.succeeded
         assert result.message == "no orientation in header"
+
+    @pytest.mark.parametrize(
+        ("shape", "zooms", "reason"),
+        [
+            ((256, 256, 1), (1.0, 1.0, 1.0), "not a 3D volume"),
+            ((256, 256), (1.0, 1.0), "not a 3D volume"),
+            ((176, 256, 20), (1.0, 1.0, 12.0), "coarser than 3.0 mm"),
+        ],
+    )
+    def test_orient_rejects_a_slice_or_a_thick_slice_scan(
+        self, tmp_path: Path, shape: tuple[int, ...], zooms: tuple[float, ...], reason: str
+    ) -> None:
+        """A single slice, or slices 12 mm thick, were found among the real raw scans.
+        Neither can become a 96^3 brain comparable to the rest, so both fail up front."""
+        from oasis_dl.preprocessing import pipeline
+
+        raw = tmp_path / "odd.nii.gz"
+        img = nib.Nifti1Image(np.ones(shape, dtype=np.float32), np.eye(4))
+        img.header.set_zooms(zooms)
+        nib.save(img, raw)
+        result = pipeline._stage_orient(raw, tmp_path / "oriented.nii.gz")
+        assert not result.succeeded
+        assert reason in result.message
+
+    def test_a_normal_t1w_header_has_no_problem(self) -> None:
+        from oasis_dl.preprocessing.pipeline import raw_scan_problem
+
+        img = nib.Nifti1Image(np.zeros((176, 256, 256), dtype=np.float32), np.eye(4))
+        img.header.set_zooms((1.2, 1.0, 1.0))
+        assert raw_scan_problem(img) is None
 
     def test_stage_order_registers_before_brain_extract(self, tmp_path: Path) -> None:
         raw = _synthetic_brain(tmp_path / "raw.nii.gz")
@@ -464,23 +492,26 @@ class TestWithinSubjectRegistration:
         assert "subject reference" in register.message
         assert _correlation(tmp_path / "first_out.nii.gz", tmp_path / "second_out.nii.gz") > 0.995
 
-    def test_registration_recovers_a_30_degree_misalignment(self, tmp_path: Path) -> None:
-        """Regression test for the optimizer-scale bug (found via a real subject in the
-        cohort visual QC flagged): Euler3DTransform mixes radians and millimetres in
-        one parameter vector, so an
-        unscaled optimizer step could be a 57 degree turn — enough to flip a head onto
-        its side while every stage still reports success. A 30 degree start is well
-        inside the range that bug would blow past; this fails without
-        ``SetOptimizerScalesFromPhysicalShift`` in ``_rigid_transform``."""
+    def test_registration_aligns_a_head_off_centre_in_its_field_of_view(
+        self, tmp_path: Path
+    ) -> None:
+        """Regression test for the bug visual QC caught on real subjects: every stage
+        reported success while the head came out rotated. Real scans place the head
+        off-centre in a larger field of view (the neck below it). The old registration
+        started from the centre of the image box rather than the head, and took steps
+        in radians and millimetres as if they were one unit; on this input it ends far
+        from the template (correlation about -0.07). Fixed by the MOMENTS initializer
+        and ``SetOptimizerScalesFromPhysicalShift`` in ``_rigid_transform``."""
         import SimpleITK as sitk  # noqa: N813
 
         from oasis_dl.preprocessing.pipeline import _rigid_transform
 
-        data = _head()
-        centre = _shift(-32, -32, -32)
-        nib.save(nib.Nifti1Image(data, centre), tmp_path / "template.nii.gz")
-        misaligned = _shift(6, -4, 3) @ _rotate_z(30) @ centre
-        nib.save(nib.Nifti1Image(data, misaligned), tmp_path / "visit.nii.gz")
+        head = _head()
+        nib.save(nib.Nifti1Image(head, _shift(-32, -32, -32)), tmp_path / "template.nii.gz")
+        field = np.zeros((128, 128, 128), dtype=np.float32)
+        field[0:64, 32:96, 32:96] = head  # at one edge of the box, not its centre
+        visit = nib.Nifti1Image(field, _rotate_z(15) @ _shift(-64, -64, -64))
+        nib.save(visit, tmp_path / "visit.nii.gz")
 
         template_img = sitk.ReadImage(str(tmp_path / "template.nii.gz"), sitk.sitkFloat32)
         visit_img = sitk.ReadImage(str(tmp_path / "visit.nii.gz"), sitk.sitkFloat32)
@@ -489,7 +520,8 @@ class TestWithinSubjectRegistration:
             visit_img, template_img, transform, sitk.sitkLinear, 0.0, sitk.sitkFloat32
         )
         aligned = sitk.GetArrayFromImage(resampled)
-        correlation = float(np.corrcoef(aligned.ravel(), data.ravel())[0, 1])
+        expected = sitk.GetArrayFromImage(template_img)
+        correlation = float(np.corrcoef(aligned.ravel(), expected.ravel())[0, 1])
         assert correlation > 0.95
 
     def test_missing_reference_fails_the_register_stage(self, tmp_path: Path) -> None:

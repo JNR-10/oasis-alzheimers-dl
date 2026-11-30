@@ -80,3 +80,15 @@ mistaken for evidence.
   every preprocessed volume.
 - `oasis_dl.cli.preprocess` saves each subject's reference under
   `${OASIS_ROOT}/preprocessed/<subject>/_reference/`.
+
+## Note, 2026-11-30 — measured with the old registration
+
+The comparison above ran before a registration bug was found and fixed (PR #43): the
+rigid registration started from the centre of the image box rather than the head, and
+took steps in radians and millimetres as if they were one unit, so heads placed
+off-centre in their field of view could come out rotated while every stage reported
+success. Both arms used that same registration, so the comparison was like for like,
+but its numbers describe the old code and were not re-measured with the fix, for
+schedule reasons. The decision stands on the pre-registered preference stated above;
+the table is not evidence about the fixed pipeline.
+

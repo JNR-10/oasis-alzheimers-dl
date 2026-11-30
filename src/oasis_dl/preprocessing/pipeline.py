@@ -369,18 +369,43 @@ def preprocess_session(
     return results
 
 
+MIN_RAW_EXTENT_VOXELS = 32
+"""A raw T1w volume narrower than this along any axis is a slice or a localizer."""
+
+MAX_RAW_VOXEL_MM = 3.0
+"""Coarsest voxel side accepted. OASIS-3 T1w scans are about 1 mm; a thick-slice scan
+past this cannot be resampled into the same anatomy as the rest of the cohort."""
+
+
+def raw_scan_problem(img: nib.Nifti1Image) -> str | None:
+    """Why a raw scan cannot be preprocessed, or None if it can.
+
+    Checked from the header alone, before any stage runs, so a scan that would come out
+    as a plausible-looking but wrong volume fails with its reason instead
+    (docs/data/cohort-definition.md, rule 4a).
+    """
+    if int(img.header["qform_code"]) == 0 and int(img.header["sform_code"]) == 0:
+        # Both codes zero means the file carries no orientation claim at all, not
+        # just an unusual one — nibabel's affine is then a guessed fallback, and no
+        # registration can correct an input that never said which way is up.
+        return "no orientation in header"
+    shape = tuple(int(n) for n in img.shape)
+    if len(shape) < 3 or any(n != 1 for n in shape[3:]):
+        return f"not a 3D volume (shape {shape})"
+    zooms = tuple(float(z) for z in img.header.get_zooms()[:3])
+    if max(zooms) > MAX_RAW_VOXEL_MM:
+        return f"voxel size {zooms} mm is coarser than {MAX_RAW_VOXEL_MM} mm"
+    if min(shape[:3]) < MIN_RAW_EXTENT_VOXELS:
+        return f"not a 3D volume (shape {shape})"
+    return None
+
+
 def _stage_orient(input_path: Path, output_path: Path) -> StageResult:
     try:
         img = load_nifti(input_path)
-        if int(img.header["qform_code"]) == 0 and int(img.header["sform_code"]) == 0:
-            # Both codes zero means the file carries no orientation claim at all, not
-            # just an unusual one — nibabel's affine is then a guessed fallback, and no
-            # registration can correct an input that never said which way is up.
-            return StageResult(
-                stage=Stage.ORIENT,
-                succeeded=False,
-                message="no orientation in header",
-            )
+        problem = raw_scan_problem(img)
+        if problem is not None:
+            return StageResult(stage=Stage.ORIENT, succeeded=False, message=problem)
         orig = io_orientation(img.affine)
         xform = ornt_transform(orig, _LAS)
         data = apply_orientation(img.get_fdata(dtype=np.float32), xform)
