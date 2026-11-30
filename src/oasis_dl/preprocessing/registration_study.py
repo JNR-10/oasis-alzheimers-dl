@@ -92,6 +92,7 @@ def compare_registration_strategies(
             volume_shape=config.volume_shape,
             template_path=config.template_path,
             registration_target="template",
+            brain_extraction=config.brain_extraction,
             allow_dev_skull_strip=config.allow_dev_skull_strip,
             registration_iterations=config.registration_iterations,
         )
@@ -99,6 +100,7 @@ def compare_registration_strategies(
             volume_shape=config.volume_shape,
             template_path=config.template_path,
             registration_target="within_subject_then_template",
+            brain_extraction=config.brain_extraction,
             allow_dev_skull_strip=config.allow_dev_skull_strip,
             registration_iterations=config.registration_iterations,
         )

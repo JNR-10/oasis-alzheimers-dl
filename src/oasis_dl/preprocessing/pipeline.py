@@ -37,7 +37,7 @@ from oasis_dl.utils.files import atomic_copy, file_hash
 
 log = logging.getLogger(__name__)
 
-PIPELINE_VERSION = "0.1.1+brainiac-order"
+PIPELINE_VERSION = "0.1.2+registration-scale-fix"
 """Recorded with every preprocess run and result (issue #15 acceptance)."""
 
 _LAS = axcodes2ornt(("L", "A", "S"))
@@ -372,6 +372,15 @@ def preprocess_session(
 def _stage_orient(input_path: Path, output_path: Path) -> StageResult:
     try:
         img = load_nifti(input_path)
+        if int(img.header["qform_code"]) == 0 and int(img.header["sform_code"]) == 0:
+            # Both codes zero means the file carries no orientation claim at all, not
+            # just an unusual one — nibabel's affine is then a guessed fallback, and no
+            # registration can correct an input that never said which way is up.
+            return StageResult(
+                stage=Stage.ORIENT,
+                succeeded=False,
+                message="no orientation in header",
+            )
         orig = io_orientation(img.affine)
         xform = ornt_transform(orig, _LAS)
         data = apply_orientation(img.get_fdata(dtype=np.float32), xform)
@@ -530,7 +539,18 @@ def _rigid_transform(
     *,
     iterations: int,
 ) -> sitk.Transform:
-    """Rigid transform from ``fixed`` space to ``moving`` space (SimpleITK convention)."""
+    """Rigid transform from ``fixed`` space to ``moving`` space (SimpleITK convention).
+
+    Euler3DTransform mixes two units in one parameter vector: three rotations in
+    radians and three translations in millimetres. Left unscaled, the optimizer takes
+    equal-sized steps in both, so a step sized for millimetre translation is a huge
+    step in radians — one step of 1.0 rad is a 57 degree turn, enough to flip a head
+    onto its side while every stage still reports success (found via a visually
+    rotated real subject that visual QC caught and every automated stage check missed).
+    ``SetOptimizerScalesFromPhysicalShift`` weights each parameter by how much physical
+    displacement a unit change in it produces, so rotation and translation steps
+    become comparable.
+    """
     reg = sitk.ImageRegistrationMethod()
     reg.SetMetricAsMattesMutualInformation(32)
     reg.SetOptimizerAsRegularStepGradientDescent(1.0, 1e-6, iterations)
@@ -539,9 +559,10 @@ def _rigid_transform(
         fixed,
         moving,
         sitk.Euler3DTransform(),
-        sitk.CenteredTransformInitializerFilter.GEOMETRY,
+        sitk.CenteredTransformInitializerFilter.MOMENTS,
     )
     reg.SetInitialTransform(initial, inPlace=False)
+    reg.SetOptimizerScalesFromPhysicalShift()
     return reg.Execute(fixed, moving)
 
 

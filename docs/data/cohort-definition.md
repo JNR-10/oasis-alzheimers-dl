@@ -30,6 +30,7 @@ stated as a check does not belong here.
 | 2 | A clinical assessment exists within the admissible gap (ADR-0004) | 0 removed — 382 sessions have no CDR within 180 days and become **context visits** (`label=None`), not removed |
 | 3 | Subject survives the ADR-0010 subject sample | 1,838 (sessions of the 300 non-sampled subjects from the 600-subject pool, plus sessions of subjects outside the ≥2-labeled pool) |
 | 4 | Scan passes preprocessing without failure | _tbd_ (#15) |
+| 4a | Raw scan's NIfTI header has a valid orientation (`qform_code` or `sform_code` nonzero) | 69 of 994 raw sessions have both codes 0 — no orientation claim at all, so no registration can correct them; decided before any training run, independent of labels. Rejected at the `orient` stage as `preprocessing_failed:orient`. Downstream subject/visit impact _tbd_ until the full preprocessing restart (#15) completes and the manifest is re-frozen. |
 | 5 | Subject retains at least one eligible target visit | _tbd_ (post-preprocess) |
 
 Rule 3 sits **before** rule 4 on purpose. Sampling precedes preprocessing, so sessions
