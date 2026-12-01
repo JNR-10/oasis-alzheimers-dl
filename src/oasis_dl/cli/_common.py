@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import pandas as pd
 from omegaconf import DictConfig
 from torch.utils.data import DataLoader
 
@@ -46,6 +47,10 @@ def partition_assignment(manifest_path: Path) -> dict[SubjectId, Partition]:
     frame = read_manifest(manifest_path)
     assignment: dict[SubjectId, Partition] = {}
     for record in frame.to_dict(orient="records"):
+        # A sampled-out row's partition is blank, read back by pandas as NaN — not an
+        # empty string, so `str(record["partition"])` would otherwise yield "nan".
+        if pd.isna(record["partition"]):
+            continue
         partition = str(record["partition"])
         if partition:
             assignment[SubjectId(str(record["subject_id"]))] = Partition(partition)
