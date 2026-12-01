@@ -159,7 +159,7 @@ class TestCompareCommand:
             ("B1", "PA", "2"),
         ]
         assert float(rows[0]["difference"]) == pytest.approx(0.25)
-        assert "| B1 → PA | 1 | +0.250 |" in out.with_suffix(".md").read_text()
+        assert "| B1 → PA | 1 | +0.250 |" in out.with_suffix(".md").read_text(encoding="utf-8")
 
     def test_no_subject_identifier_reaches_the_tables(self, tmp_path: Path) -> None:
         runs = tmp_path / "runs"
@@ -168,7 +168,9 @@ class TestCompareCommand:
         _write_run(runs, "PA", 1, MODEL_B, subjects=subjects)
         out = tmp_path / "paired"
         compare.main(["--runs", str(runs), "--out", str(out), "--pairs", "B1:PA"])
-        written = out.with_suffix(".csv").read_text() + out.with_suffix(".md").read_text()
+        written = out.with_suffix(".csv").read_text(encoding="utf-8") + out.with_suffix(
+            ".md"
+        ).read_text(encoding="utf-8")
         assert "OAS3" not in written
 
     def test_runs_that_scored_different_visits_are_refused(self, tmp_path: Path) -> None:
@@ -193,7 +195,7 @@ class TestCompareCommand:
         _write_run(runs, "PB", 1, MODEL_B, dirty=True)
         out = tmp_path / "paired"
         compare.main(["--runs", str(runs), "--out", str(out), "--pairs", "B1:PA"])
-        assert "dirty checkout" not in out.with_suffix(".md").read_text()
+        assert "dirty checkout" not in out.with_suffix(".md").read_text(encoding="utf-8")
 
     def test_a_dirty_run_is_flagged_in_the_table(self, tmp_path: Path) -> None:
         runs = tmp_path / "runs"
@@ -201,7 +203,7 @@ class TestCompareCommand:
         _write_run(runs, "PA", 1, MODEL_B)
         out = tmp_path / "paired"
         compare.main(["--runs", str(runs), "--out", str(out), "--pairs", "B1:PA"])
-        assert "dirty checkout" in out.with_suffix(".md").read_text()
+        assert "dirty checkout" in out.with_suffix(".md").read_text(encoding="utf-8")
 
     def test_missing_predictions_are_an_error_not_a_crash(self, tmp_path: Path) -> None:
         """The predictions stay on the training machine; anywhere else, say so."""
