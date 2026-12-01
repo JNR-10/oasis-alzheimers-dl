@@ -207,14 +207,27 @@ report to state, rather than leaving the null result as an unquantified "no diff
 - **Pretraining overlap** (4.4) limits comparison of absolute numbers with the
   literature.
 - **Compute**: single GPU; batch size 4 with gradient accumulation ×4.
-- **Exclusions lean toward impaired labels.** Of the 70 rejected sessions, 58 fall in a
-  partition with a known label (40 unimpaired, 18 impaired): an 31.0% impaired rate,
-  versus 13.9% (125 of 901) across the rest of the in-cohort, labeled sessions — over
-  twice the base rate, though on a small count (58). Age and scanner/site are **not
-  checked**: no demographics or scanner-metadata file is available on this machine: the
-  OASIS-3 download here has scan files and the FreeSurfer spreadsheet only. Needs
-  whoever holds the fuller OASIS-3 metadata (the original download, not this
-  994-session preprocess pack) to check age/scanner lean.
+- **Exclusions are not random — confirmed on three covariates (2026-12-01).**
+  - **Scanner (large confound).** 69 of 70 excluded sessions were acquired on a
+    Siemens "Vision" scanner (1.5T), 1 on a "Sonata" (1.494T) — i.e. **100% of
+    exclusions are on 1.5T scanners.** Of the 924 sessions that succeeded, only 18
+    (1.9%) are on a 1.5T scanner (Sonata/Avanto); the other 906 (98.1%) are 3.0T
+    (TrioTim, Biograph_mMR, MAGNETOM_Vida). The header-validity failure this project
+    rejects on is almost entirely a property of one old scanner model's file export,
+    not a property of the subjects or their disease status.
+  - **Age.** Excluded sessions skew younger: mean age at visit 66.3 (median 67.8,
+    n=69) vs. 70.2 (median 70.7, n=923) for the rest — Welch's t = -2.73, p = 0.008.
+    Plausibly downstream of the scanner confound (the old scanner may have been used
+    earlier in the study, or at a site/era with a younger recruitment pattern) rather
+    than an independent effect; not disentangled here.
+  - **Label.** Of the 70, 58 fall in a partition with a known label (40 unimpaired,
+    18 impaired): 31.0% impaired, versus 13.9% (125/901) for the rest — over twice
+    the base rate, on a small count (58).
+  - **Report framing**: this is not a minor caveat — rule 4a's exclusion is
+    confounded with scanner almost completely, and with age and label to a smaller,
+    but still statistically detectable, degree. The 924-session cohort actually used
+    for training is systematically older and more 3T-scanner-heavy than the full
+    994-session draw. State this plainly in Limitations, not just in this log.
 - **Registration-target decision** (ADR-0012) rests on a comparison run with the old
   registration (1.1).
 
@@ -223,9 +236,10 @@ report to state, rather than leaving the null result as an unquantified "no diff
 ## To-do before report writing
 - [x] Confirm the 70 vs 71 breakdown from `stage_results.jsonl` and update rule 4a (1.2)
   — done 2026-12-01.
-- [x] Check whether the 70 exclusions correlate with label (section 5) — done
-  2026-12-01, label lean confirmed. Age/scanner still open: needs the fuller OASIS-3
-  metadata, not available on this machine.
+- [x] Check whether the 70 exclusions correlate with age, label, or scanner
+  (section 5) — done 2026-12-01, using the fuller OASIS-3 metadata
+  (`OASIS3_MR_json.csv`, `OASIS3_UDSa1_participant_demo.csv`). Scanner is a near-total
+  confound (100% of exclusions on 1.5T); age and label lean are smaller but real.
 - [x] State the detectable effect size for ablation 1 from a paired bootstrap (3.1) —
   done 2026-12-01. Ablation 2 (PA vs. PB) also included in the same table.
 - [ ] Pull 2–3 qualitative examples (registration before/after, a correctly and an
