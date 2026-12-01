@@ -78,6 +78,19 @@ class TestBootstrapAucDifference:
         result = bootstrap_auc_difference(labels, a, b, subjects, n_resamples=10, seed=0)
         assert result.point == pytest.approx(expected)
 
+    @pytest.mark.parametrize(
+        ("labels", "score_b", "message"),
+        [
+            ([0, 0, 1, 2], MODEL_B, "0 or 1"),
+            (LABELS, [0.1, float("nan"), 0.35, 0.8], "finite"),
+        ],
+    )
+    def test_inputs_that_would_be_silently_misread_are_refused(
+        self, labels: list[int], score_b: list[float], message: str
+    ) -> None:
+        with pytest.raises(ValueError, match=message):
+            bootstrap_auc_difference(labels, MODEL_A, score_b, SUBJECTS, seed=0)
+
     def test_mismatched_lengths_are_refused(self) -> None:
         with pytest.raises(ValueError, match="same length"):
             bootstrap_auc_difference(LABELS, MODEL_A, MODEL_B[:3], SUBJECTS, seed=0)
@@ -170,6 +183,17 @@ class TestCompareCommand:
         runs = tmp_path / "runs"
         _write_run(runs, "B1", 1, MODEL_A)
         assert compare.main(["--runs", str(runs), "--pairs", "B1:PB"]) == 1
+
+    def test_a_dirty_run_outside_the_compared_pairs_does_not_flag_the_table(
+        self, tmp_path: Path
+    ) -> None:
+        runs = tmp_path / "runs"
+        _write_run(runs, "B1", 1, MODEL_A)
+        _write_run(runs, "PA", 1, MODEL_B)
+        _write_run(runs, "PB", 1, MODEL_B, dirty=True)
+        out = tmp_path / "paired"
+        compare.main(["--runs", str(runs), "--out", str(out), "--pairs", "B1:PA"])
+        assert "dirty checkout" not in out.with_suffix(".md").read_text()
 
     def test_a_dirty_run_is_flagged_in_the_table(self, tmp_path: Path) -> None:
         runs = tmp_path / "runs"

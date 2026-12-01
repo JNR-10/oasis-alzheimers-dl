@@ -16,8 +16,8 @@ partitions were redrawn from the two-or-more pool with the same seeds
 
 Counts below are **pre-preprocessing**: the manifest freezes the sampled subject list
 and the eligibility audit before any scan is processed (ADR-0010). Fields that depend
-on preprocessing survival (rule 4, post-process visit counts) remain `_tbd_` until #15
-runs and the manifest is re-frozen.
+on preprocessing survival remain `_tbd_` until the manifest is re-frozen after #15;
+rule 4 is filled in from the #15 run's stage log.
 
 ## Inclusion rules
 

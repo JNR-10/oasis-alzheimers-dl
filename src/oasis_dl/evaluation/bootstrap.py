@@ -11,7 +11,7 @@ A difference between arms is reported with its uncertainty or not at all.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -111,22 +111,12 @@ def bootstrap_metrics(
             f"not a metric: {', '.join(unknown)}. Available: "
             f"{', '.join(sorted(ClassificationMetrics.__dataclass_fields__))}"
         )
-    if n_resamples < 1:
-        raise ValueError(f"n_resamples must be positive, got {n_resamples}")
-    if not 0 < level < 1:
-        raise ValueError(f"level must lie in (0, 1), got {level}")
-
-    # Rows grouped by subject, so a drawn subject brings all of their visits. Sorted,
-    # so the draw depends on the seed and not on the order rows arrived in.
-    clusters = [np.array(rows, dtype=int) for rows in rows_by_subject(subject_ids).values()]
+    _check_resampling(n_resamples, level)
 
     point = compute_metrics(labels, scores, threshold=threshold).as_dict()
     draws: dict[str, list[float]] = {name: [] for name in metrics}
 
-    generator = np.random.default_rng(seed)
-    for _ in range(n_resamples):
-        drawn = generator.integers(0, len(clusters), size=len(clusters))
-        selected = np.concatenate([clusters[index] for index in drawn])
+    for selected in _subject_draws(subject_ids, n_resamples, seed):
         resampled = compute_metrics(
             labels[selected], scores[selected], threshold=threshold
         ).as_dict()
@@ -138,30 +128,46 @@ def bootstrap_metrics(
             if not math.isnan(value):
                 draws[name].append(value)
 
-    tail = (1 - level) / 2 * 100
-    intervals: dict[str, ConfidenceInterval] = {}
-    for name in metrics:
-        values = draws[name]
-        if not values:
-            # Every resample was undefined. Reported as NaN bounds rather than omitted,
-            # so the metric still appears in the table as unmeasured.
-            intervals[name] = ConfidenceInterval(
-                point=float(point[name]),
-                lower=float("nan"),
-                upper=float("nan"),
-                level=level,
-                n_resamples=0,
-            )
-            continue
-        lower, upper = np.percentile(values, [tail, 100 - tail])
-        intervals[name] = ConfidenceInterval(
-            point=float(point[name]),
-            lower=float(lower),
-            upper=float(upper),
-            level=level,
-            n_resamples=len(values),
+    return {name: _percentile_interval(float(point[name]), draws[name], level) for name in metrics}
+
+
+def _check_resampling(n_resamples: int, level: float) -> None:
+    if n_resamples < 1:
+        raise ValueError(f"n_resamples must be positive, got {n_resamples}")
+    if not 0 < level < 1:
+        raise ValueError(f"level must lie in (0, 1), got {level}")
+
+
+def _subject_draws(
+    subject_ids: Sequence[str], n_resamples: int, seed: int
+) -> Iterator[NDArray[np.int_]]:
+    """Row indices of each resample: subjects drawn with replacement, each drawn subject
+    bringing all of their visits."""
+    # Grouped by subject and sorted, so the draw depends on the seed and not on the
+    # order rows arrived in.
+    clusters = [np.array(rows, dtype=int) for rows in rows_by_subject(subject_ids).values()]
+    generator = np.random.default_rng(seed)
+    for _ in range(n_resamples):
+        drawn = generator.integers(0, len(clusters), size=len(clusters))
+        yield np.concatenate([clusters[index] for index in drawn])
+
+
+def _percentile_interval(point: float, values: Sequence[float], level: float) -> ConfidenceInterval:
+    if not values:
+        # Every resample was undefined. Reported as NaN bounds rather than omitted, so
+        # the metric still appears in the table as unmeasured.
+        return ConfidenceInterval(
+            point=point, lower=float("nan"), upper=float("nan"), level=level, n_resamples=0
         )
-    return intervals
+    tail = (1 - level) / 2 * 100
+    lower, upper = np.percentile(values, [tail, 100 - tail])
+    return ConfidenceInterval(
+        point=point,
+        lower=float(lower),
+        upper=float(upper),
+        level=level,
+        n_resamples=len(values),
+    )
 
 
 def _rank_auc(labels: NDArray[np.int_], scores: NDArray[np.float64]) -> float:
@@ -209,7 +215,8 @@ def bootstrap_auc_difference(
         seed: Recorded alongside the interval so it can be reproduced exactly.
 
     Raises:
-        ValueError: If inputs are empty or of different lengths.
+        ValueError: If inputs are empty or of different lengths, a label is not 0 or 1,
+            or a score is not finite.
     """
     labels = np.asarray(y_true, dtype=int)
     scores_a = np.asarray(score_a, dtype=float)
@@ -221,35 +228,15 @@ def bootstrap_auc_difference(
             f"y_true {labels.shape}, score_a {scores_a.shape}, score_b {scores_b.shape} "
             f"and subject_ids ({len(subject_ids)},) must all be the same length"
         )
-    if n_resamples < 1:
-        raise ValueError(f"n_resamples must be positive, got {n_resamples}")
-    if not 0 < level < 1:
-        raise ValueError(f"level must lie in (0, 1), got {level}")
+    if not np.isin(labels, (0, 1)).all():
+        raise ValueError("labels must be 0 or 1")
+    if not (np.isfinite(scores_a).all() and np.isfinite(scores_b).all()):
+        raise ValueError("every score must be finite")
+    _check_resampling(n_resamples, level)
 
     def difference(rows: NDArray[np.int_]) -> float:
         return _rank_auc(labels[rows], scores_b[rows]) - _rank_auc(labels[rows], scores_a[rows])
 
-    clusters = [np.array(rows, dtype=int) for rows in rows_by_subject(subject_ids).values()]
-    point = difference(np.arange(labels.size))
-
-    draws: list[float] = []
-    generator = np.random.default_rng(seed)
-    for _ in range(n_resamples):
-        drawn = generator.integers(0, len(clusters), size=len(clusters))
-        value = difference(np.concatenate([clusters[index] for index in drawn]))
-        if not math.isnan(value):
-            draws.append(value)
-
-    if not draws:
-        return ConfidenceInterval(
-            point=point, lower=float("nan"), upper=float("nan"), level=level, n_resamples=0
-        )
-    tail = (1 - level) / 2 * 100
-    lower, upper = np.percentile(draws, [tail, 100 - tail])
-    return ConfidenceInterval(
-        point=point,
-        lower=float(lower),
-        upper=float(upper),
-        level=level,
-        n_resamples=len(draws),
-    )
+    values = (difference(rows) for rows in _subject_draws(subject_ids, n_resamples, seed))
+    draws = [value for value in values if not math.isnan(value)]
+    return _percentile_interval(difference(np.arange(labels.size)), draws, level)
