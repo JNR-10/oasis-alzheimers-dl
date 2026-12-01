@@ -1,7 +1,7 @@
 {
   "config": {
     "data": {
-      "anatomy_sidecar_path": "C:\\Users\\anushka\\oasis3_data\\oasis3_preprocess_994/manifests/anatomy_targets_train.json",
+      "anatomy_sidecar_path": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994/manifests/anatomy_targets_train.json",
       "augmentation": {
         "enabled": true,
         "intensity_sigma": 0.05,
@@ -19,14 +19,14 @@
       },
       "intensity_normalization": "zscore",
       "longitudinal_subset_only": true,
-      "manifest_path": "C:\\Users\\anushka\\oasis3_data\\oasis3_preprocess_994/manifests/oasis3_cohort.csv",
+      "manifest_path": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994/manifests/oasis3_cohort.csv",
       "max_sequence_length": 3,
       "modalities": [
         "T1w"
       ],
       "name": "oasis3_longitudinal",
       "registration_target": "within_subject_then_template",
-      "root": "C:\\Users\\anushka\\oasis3_data\\oasis3_preprocess_994/raw/oasis3",
+      "root": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994/raw/oasis3",
       "sampling": {
         "max_subjects": 300,
         "sample_seed": 20261122
@@ -50,7 +50,7 @@
     },
     "encoder": {
       "backbone": "vit_base_16",
-      "checkpoint_path": "C:\\Users\\anushka\\Downloads\\Mohit\\oasis-alzheimers-dl\\checkpoints\\BrainIAC.ckpt",
+      "checkpoint_path": "C:\\Users\\<owner>\\Downloads\\Mohit\\oasis-alzheimers-dl\\checkpoints\\BrainIAC.ckpt",
       "embedding_dim": 768,
       "in_channels": 1,
       "name": "vit_base_brainiac",
@@ -82,7 +82,7 @@
       },
       "encoder": {
         "backbone": "vit_base_16",
-        "checkpoint_path": "C:\\Users\\anushka\\Downloads\\Mohit\\oasis-alzheimers-dl\\checkpoints\\BrainIAC.ckpt",
+        "checkpoint_path": "C:\\Users\\<owner>\\Downloads\\Mohit\\oasis-alzheimers-dl\\checkpoints\\BrainIAC.ckpt",
         "embedding_dim": 768,
         "in_channels": 1,
         "name": "vit_base_brainiac",
@@ -98,7 +98,7 @@
     },
     "paths": {
       "checkpoint_dir": "./checkpoints",
-      "data_root": "C:\\Users\\anushka\\oasis3_data\\oasis3_preprocess_994",
+      "data_root": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994",
       "results_dir": "./results"
     },
     "training": {
@@ -122,7 +122,7 @@
   "git_commit": "601e804450ee6590f0457bfcafab97be079b8eaa",
   "git_dirty": false,
   "gpu": "NVIDIA GeForce RTX 5090",
-  "manifest_path": "C:\\Users\\anushka\\oasis3_data\\oasis3_preprocess_994\\manifests\\oasis3_cohort.csv",
+  "manifest_path": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994\\manifests\\oasis3_cohort.csv",
   "packages": {
     "monai": "1.6.2",
     "nibabel": "5.5.0",
