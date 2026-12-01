@@ -217,7 +217,7 @@ def write_comparison(
     """Write ``<out>.csv`` and ``<out>.md``."""
     out.parent.mkdir(parents=True, exist_ok=True)
     csv_path = out.with_suffix(".csv")
-    with csv_path.open("w", newline="") as handle:
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(
             [
@@ -248,7 +248,8 @@ def write_comparison(
             )
     md_path = out.with_suffix(".md")
     md_path.write_text(
-        _markdown(differences, n_resamples=n_resamples, bootstrap_seed=bootstrap_seed)
+        _markdown(differences, n_resamples=n_resamples, bootstrap_seed=bootstrap_seed),
+        encoding="utf-8",
     )
     return [csv_path, md_path]
 
