@@ -50,10 +50,12 @@ records under `experiments/final/`. This log says where to look and how to read 
   (cohort-definition rule 4a), rather than letting them become plausible-looking but
   wrong volumes.
 - **Scale**: the full run rejected **70** of 994 sessions at this stage. The pre-run
-  header scan reported 71 (69 without orientation, plus the two anomalies above). The
-  explanation offered for the difference — that the 2D slice and the 12 mm scan are
-  one file — has not been shown. _tbd_: count the `orient` failure messages in the run's
-  `stage_results.jsonl` and update rule 4a with the confirmed breakdown.
+  header scan reported 71 (69 without orientation, plus the two anomalies above).
+  **Confirmed from the run's `stage_results.jsonl`** (counted by `orient`-stage failure
+  message): 69 "no orientation in header", 1 "voxel size ... coarser than 3.0 mm". The
+  2D-slice and 12 mm-voxel anomalies are the same file — it is rejected once, for its
+  voxel size, which is exactly the explanation the earlier draft of this doc could not
+  yet show. `docs/data/cohort-definition.md` rule 4a updated to match.
 - **Report framing**: a limitation of the data, not the method. About 7% of this
   project's 994 sampled sessions are unusable from their headers alone, whatever the
   algorithm. Not a claim about OASIS-3 as a whole.
@@ -122,6 +124,31 @@ across-seed range. The report must name which interval it shows (evaluation.md).
   ablation 1. Both ablations are in the same situation; neither is a stronger negative
   than the other.
 
+### 3.1 Detectable effect size (paired, subject-cluster bootstrap)
+Per-run intervals in `results.json` bootstrap each model's own ROC-AUC independently,
+so they cannot be subtracted to get an interval on the *difference*. To answer "how
+big a gap could this test set have detected," each pair of same-seed runs was compared
+directly: predictions matched row-for-row on the same 192 test visits (order confirmed
+identical across arms and seeds — same frozen manifest, no shuffling), 60 test subjects
+resampled with replacement 1000 times (seed 0, all of a subject's visits moved
+together), and visit-level AUC(model 2) − AUC(model 1) computed on each resample.
+Scratch analysis only — no prediction file or subject/session ID is reproduced here.
+
+| Comparison | Seed | Observed AUC diff | 95% interval |
+|---|---|---|---|
+| B1 → PA | 1 | 0.0961 | [0.0345, 0.1719] |
+| B1 → PA | 2 | 0.0004 | [-0.0950, 0.1009] |
+| B1 → PA | 3 | 0.0107 | [-0.0741, 0.1269] |
+| PA → PB | 1 | -0.0578 | [-0.1258, 0.0209] |
+| PA → PB | 2 | 0.0210 | [-0.0172, 0.0583] |
+| PA → PB | 3 | -0.0080 | [-0.0708, 0.0583] |
+
+Every interval contains 0 except seed 1's B1→PA comparison. Reading this together with
+the across-seed result above: on one of three seeds, PA clears B1 by an amount this
+test set could detect; on the other two, it cannot rule out no difference at all. This
+is the concrete "effect size the test set could have detected" the protocol asks the
+report to state, rather than leaving the null result as an unquantified "no difference."
+
 ---
 
 ## 4. Training notes
@@ -180,18 +207,26 @@ across-seed range. The report must name which interval it shows (evaluation.md).
 - **Pretraining overlap** (4.4) limits comparison of absolute numbers with the
   literature.
 - **Compute**: single GPU; batch size 4 with gradient accumulation ×4.
-- **Exclusions may not be random**: the 70 rejected sessions might cluster by scanner,
-  site or year (selection bias). _Not yet checked._
+- **Exclusions lean toward impaired labels.** Of the 70 rejected sessions, 58 fall in a
+  partition with a known label (40 unimpaired, 18 impaired): an 31.0% impaired rate,
+  versus 13.9% (125 of 901) across the rest of the in-cohort, labeled sessions — over
+  twice the base rate, though on a small count (58). Age and scanner/site are **not
+  checked**: no demographics or scanner-metadata file is available on this machine: the
+  OASIS-3 download here has scan files and the FreeSurfer spreadsheet only. Needs
+  whoever holds the fuller OASIS-3 metadata (the original download, not this
+  994-session preprocess pack) to check age/scanner lean.
 - **Registration-target decision** (ADR-0012) rests on a comparison run with the old
   registration (1.1).
 
 ---
 
 ## To-do before report writing
-- [ ] Confirm the 70 vs 71 breakdown from `stage_results.jsonl` and update rule 4a (1.2).
-- [ ] Check whether the 70 exclusions correlate with any covariate (age, label, scanner,
-  year): selection-bias check for Limitations.
-- [ ] State the detectable effect size for both ablations from the per-run bootstrap
-  intervals (section 3).
+- [x] Confirm the 70 vs 71 breakdown from `stage_results.jsonl` and update rule 4a (1.2)
+  — done 2026-12-01.
+- [x] Check whether the 70 exclusions correlate with label (section 5) — done
+  2026-12-01, label lean confirmed. Age/scanner still open: needs the fuller OASIS-3
+  metadata, not available on this machine.
+- [x] State the detectable effect size for ablation 1 from a paired bootstrap (3.1) —
+  done 2026-12-01. Ablation 2 (PA vs. PB) also included in the same table.
 - [ ] Pull 2–3 qualitative examples (registration before/after, a correctly and an
   incorrectly classified case) for Section 4/5 figures.
