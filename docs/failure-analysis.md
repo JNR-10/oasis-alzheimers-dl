@@ -6,216 +6,192 @@ to reconstruct this from memory. Each entry: what we tried, what happened, root 
 (if known), and what it implies for the report. Keep entries factual; save interpretation
 for the report draft itself.
 
+Result numbers are not typed here (AGENTS.md: results tables are generated from recorded
+runs, never typed). They come from `make report` and `make figures`, which read the run
+records under `experiments/final/`. This log says where to look and how to read them.
+
 ---
 
 ## 1. Preprocessing pipeline failures
 
 ### 1.1 Registration silently rotated volumes despite reporting success
-- **What happened**: Visual QC on the pilot run caught a subject whose every visit came
-  out rotated, even though every pipeline stage reported success and no checkpoint or
-  log flagged anything.
-- **Root cause**: `SetOptimizerAsRegularStepGradientDescent` in `_rigid_transform` was
-  used without per-parameter scaling, so rotation and translation parameters (radians
-  vs. mm) were optimized on incompatible step sizes — the optimizer effectively ignored
-  rotation.
-- **Fix**: `SetOptimizerScalesFromPhysicalShift()` + switching the initializer to
-  `CenteredTransformInitializerFilter.MOMENTS`. Validated on real data including the
-  previously-broken subject and its full within-subject visit chain.
-- **Report framing**: a textbook case of a pipeline stage reporting "success" while
-  silently producing wrong output — worth a figure (before/after registration overlay)
-  and a sentence on why automated QC (Dice-consensus outline score) under-caught it at
-  high contamination rates (the consensus itself gets diluted; see 1.3).
-- **Negative result**: an earlier attempt to fix convergence by adding a multi-resolution
-  registration pyramid broke 8 existing tests and wasn't the actual root cause — reverted.
-  Worth one line in the report as a dead end that was ruled out.
+- **What happened**: Visual QC on the first full preprocessing pass caught a subject
+  whose every visit came out rotated, even though every pipeline stage reported success
+  and no checkpoint or log flagged anything. An automated outline check then flagged
+  about 30% of the first 74 sessions.
+- **Root cause**: `_rigid_transform` started from the centre of the image box
+  (`CenteredTransformInitializerFilter.GEOMETRY`) rather than the centre of the head,
+  and its optimizer took steps in radians and millimetres as if they were one unit. Real
+  scans place the head off-centre in a larger field of view, with the neck below it.
+  From a starting point that far off, the optimizer can land in a wrong alignment. The
+  regression test `test_registration_aligns_a_head_off_centre_in_its_field_of_view`
+  reproduces this: the old code ends far from the template, the fixed code aligns it.
+  On a synthetic head centred in its image, the old code recovered rotations of up to
+  30° correctly, so the starting point mattered more than the step sizes.
+- **Fix**: the `MOMENTS` initializer (centre of the head's intensity) plus
+  `SetOptimizerScalesFromPhysicalShift()` (PR #43). Validated on real data, including
+  the previously rotated subject and its full within-subject visit chain.
+- **Within-subject reference amplifies it**: each subject's first successful visit is
+  its reference (ADR-0012), so a wrongly aligned reference carries every later visit
+  of that subject with it.
+- **Report framing**: a pipeline stage reporting "success" while producing wrong output.
+  Worth a figure (before/after registration overlay) and a sentence on why the automated
+  outline score under-caught it at high contamination rates (see 1.3).
+- **Dead end**: adding a coarse-to-fine registration pyramid broke 8 existing tests on
+  small synthetic volumes and was not needed for the fix; dropped.
+- **ADR-0012 caveat**: the registration-target comparison ran on the old registration;
+  see the note in ADR-0012.
 
-### 1.2 Unusable scan headers — no registration algorithm can fix missing orientation
-- **What happened**: Some raw scans have `qform_code`/`sform_code` both 0 (no
-  orientation claim at all), or other geometry anomalies (non-3D shape, degenerate voxel
-  size/extent). No amount of registration tuning corrects these — the input itself lacks
-  the information needed.
-- **Fix**: added a header-validity check (`raw_scan_problem`) at the `orient` stage that
-  fails fast with a specific reason, rather than letting a bad header propagate into a
-  silently-wrong registration.
-- **Scale**: 70 of 994 sessions excluded this way (confirmed count — an earlier internal
-  scan over-counted to 71 by flagging one file's "2D shape" and "odd voxel size" as two
-  separate findings when they were the same file, exhibiting both anomalies at once).
-- **Report framing**: a concrete limitation of the dataset itself (not the method) —
-  ~7% of OASIS-3 sessions are unusable at the header level regardless of algorithm
-  choice. Relevant to "limitations" as well as failure analysis.
+### 1.2 Unusable raw scans — no registration can fix missing orientation
+- **What happened**: some raw scans have `qform_code` and `sform_code` both 0 (no
+  orientation claim at all); a header scan before the full run also reported one single
+  2D slice and one scan with 12 mm slices.
+- **Fix**: `raw_scan_problem` fails these at the `orient` stage with a specific reason
+  (cohort-definition rule 4a), rather than letting them become plausible-looking but
+  wrong volumes.
+- **Scale**: the full run rejected **70** of 994 sessions at this stage. The pre-run
+  header scan reported 71 (69 without orientation, plus the two anomalies above). The
+  explanation offered for the difference — that the 2D slice and the 12 mm scan are
+  one file — has not been shown. _tbd_: count the `orient` failure messages in the run's
+  `stage_results.jsonl` and update rule 4a with the confirmed breakdown.
+- **Report framing**: a limitation of the data, not the method. About 7% of this
+  project's 994 sampled sessions are unusable from their headers alone, whatever the
+  algorithm. Not a claim about OASIS-3 as a whole.
 
 ### 1.3 Automated outline-consensus QC under-detects at high contamination rates
-- **What happened**: the Dice-consensus outline-score method used to flag misregistered
-  volumes automatically works well at low contamination rates, but as more of the cohort
-  is actually misregistered, the "consensus" outline itself shifts toward the wrong
-  answer, weakening the signal.
+- **What happened**: the outline score compares each brain's mask with the average mask
+  of all outputs. When many outputs are misaligned, the average itself shifts, so the
+  score weakens: the visually rotated subject scored only mid-pack.
 - **Implication**: automated QC was a useful triage tool, not a substitute for the visual
   spot-check that actually caught 1.1. Worth a sentence in Methodology or Limitations on
   why both layers were kept.
 
 ### 1.4 Final preprocessing yield
-- **Result**: 924 / 994 sessions (93.0%) succeeded; 70 excluded for header-validity
-  reasons (1.2); 0 skipped for missing raw data.
-- **Report framing**: state this plainly in Experiments (dataset section) — it's a
-  result, not a failure, but the 7% loss and its single root cause belongs next to the
-  cohort definition table.
+- **Result**: 924 / 994 sessions succeeded; 70 failed at the `orient` stage (1.2);
+  0 skipped for missing raw data.
+- **Report framing**: state this plainly in the dataset section, next to the cohort
+  definition table.
 
 ---
 
-## 2. Engineering / infrastructure negative results (not methodological, but worth a line)
+## 2. Engineering / infrastructure notes (not methodological)
 
-### 2.1 HD-BET accidentally invoked in "dev" test paths
-- **What happened**: tests that intended to use a cheap synthetic skull-strip (Otsu
-  thresholding) instead triggered the real HD-BET model, because `_stage_brain_extract`
-  always tries real HD-BET first and only one of two config-construction paths
-  (`registration_study.py`) forwarded `brain_extraction` from the caller's config.
-- **Fix**: explicit `brain_extraction="otsu"` in all affected test configs, plus fixing
-  the config-propagation gap. Not a methodology issue — omit from the report, or at most
-  one footnote under "engineering lessons" if the report wants that kind of detail.
+### 2.1 HD-BET invoked in tests meant to use the cheap fallback
+- **What happened**: tests that intended the Otsu skull-strip fallback triggered the real
+  HD-BET model, because `_stage_brain_extract` always tries HD-BET first and
+  `registration_study.py` did not forward `brain_extraction` from the caller's config.
+- **Fix**: explicit `brain_extraction="otsu"` in the affected test configs, plus the
+  config-propagation fix. Not a methodology issue; at most a footnote.
 
 ### 2.2 Checkpoint reuse is deliberately non-silent
-- **Design note, not a failure**: `StageCheckpoints` validates via content hash and
-  *raises* rather than silently recomputing on any mismatch (code change, config change,
-  library version change). This is why a pipeline fix always requires a full restart
-  from a clean `preprocessed/` directory. Worth a sentence in Methodology under
-  reproducibility/engineering design choices, not Section 5.
+- **Design note**: `StageCheckpoints` validates by content hash and *raises* rather than
+  silently recomputing on any mismatch (code, config, template). This is why a pipeline
+  fix requires a full restart from an empty `preprocessed/` folder. Worth a sentence in
+  Methodology under reproducibility.
 
 ---
 
-## 3. Ablation studies — status
+## 3. Ablation studies — outcome
 
-Per [`docs/protocol/README.md`](protocol/README.md), the project has exactly two core
-ablations; everything else is secondary. Tracking both here as they complete, including
-the tuning step each depends on.
+Per [`docs/protocol/README.md`](protocol/README.md) there are two core ablations. Both
+were run on seeds 1, 2 and 3 (protocol amendment 2026-11-29), and the test partition was
+read once per final run after tuning. The numbers are in the generated table
+(`make report` → `results/tables/results.md`) and figures (`make figures`).
+
+**How to read the generated table.** With three seeds, `interval_kind` is
+`across-seed`: `interval_low` and `interval_high` are the lowest and highest of the
+three seeds, *not* a confidence interval. The 95% bootstrap intervals over test
+subjects are per run, in each run's `results.json`, and are much wider than the
+across-seed range. The report must name which interval it shows (evaluation.md).
 
 ### Ablation 1 — does longitudinal information help? (B1 vs. PA)
-- **Status: ANSWERED (2026-12-01).** Test-set, seed-averaged (seeds 1/2/3), 60 test
-  subjects / 192 visits, across-seed interval:
-  - B1: test ROC-AUC **0.689** [0.657, 0.722]
-  - PA: test ROC-AUC **0.725** [0.699, 0.754]
-- PA's point estimate is higher, and per-subject ROC-AUC shows a similar pattern
-  (B1 0.728 [0.671, 0.787] vs. PA 0.772 [0.762, 0.789]). But the two intervals
-  **overlap** (B1's upper bound 0.722 sits inside PA's interval, and PA's lower bound
-  0.699 sits inside B1's). Per the protocol's own pre-registered rule — "a gap smaller
-  than the spread across seeds is reported as no detectable difference" — **this is a
-  null result, not a confirmed win for longitudinal modeling.**
-- Per protocol, a null here must be reported as **underpowered** (only 60 test
-  subjects → wide bootstrap intervals), not as evidence that longitudinal information
-  doesn't help. The honest statement for the report: PA trended higher than B1 on every
-  seed-averaged metric we looked at, but the effect is not distinguishable from
-  run-to-run noise at this sample size — exactly the outcome the protocol flagged as
-  possible in advance.
+- PA's mean test ROC-AUC is above B1's, but the gap is smaller than the spread across
+  seeds. Under the pre-registered rule ("Ablation 1 fails if PA does not exceed B1 on
+  ROC-AUC beyond run-to-run spread"), **ablation 1 fails: no detectable difference.**
+- Per the 2026-11-22 amendment, this is reported as **underpowered**, not as evidence
+  that longitudinal information does not help, and "the report says which effects it
+  could not have detected". With about 60 test subjects the per-run bootstrap intervals
+  are wide; the report should state the gap size those intervals cannot rule out.
 
 ### Ablation 2 — does anatomy supervision help? (PA vs. PB)
-- **Status: ANSWERED (2026-12-01) — ablation 2 fails.** Test-set, seed-averaged,
-  across-seed interval:
-  - PA: test ROC-AUC **0.725** [0.699, 0.754]
-  - PB: test ROC-AUC **0.710** [0.691, 0.743]
-- PB's point estimate is *lower* than PA's, not higher, and the intervals overlap
-  heavily. Per the protocol's pre-registered falsification rule — "ablation 2 fails if
-  PB does not exceed PA by the same standard" — **this falls squarely in that case.**
-  Report as: the anatomy-supervision auxiliary objective did not improve the
-  representation at the tested λ (0.3), at this cohort size.
-- Same underpowered caveat as ablation 1 applies (60 test subjects). This result is a
-  clean negative, not an error — and per `docs/protocol/README.md`, "the ablations are
-  designed to be informative when they come back negative." Worth a full paragraph in
-  Section 5, not just a table row: PB added an auxiliary FreeSurfer-volume-prediction
-  loss and it did not help classification on this held-out set, at the one λ tested.
+- PB's mean test ROC-AUC is not above PA's, and the difference is smaller than the
+  spread across seeds. Under the pre-registered rule ("Ablation 2 fails if PB does not
+  exceed PA by the same standard"), **ablation 2 fails: no detectable difference.**
+- Reported, as the protocol says, as: the auxiliary objective did not improve the
+  representation at the tested λ. The same underpowered caveat applies as for
+  ablation 1. Both ablations are in the same situation; neither is a stronger negative
+  than the other.
 
 ---
 
-## 4. Training: negative results (to fill in as the sweep progresses)
+## 4. Training notes
 
-### 4.1 B1 (baseline) learning-rate sensitivity
-- Tuned over {3e-5, 1e-4, 3e-4}. Validation ROC-AUC: 0.608, 0.613, **0.659** (winner).
-- Monotonically increasing with learning rate across the tried range — worth checking in
-  the report whether an even higher LR was worth a follow-up trial, or whether 60 epochs
-  / early stopping at patience 15 caps out before a higher LR would overfit. Flag as an
-  open question for the ablation section, not yet a negative result.
+### 4.1 Tuning used one seed, and two arms chose the edge of their grid
+- Each arm tried three settings on seed 42 (`experiments/tuning/selection.json`).
+  B1 chose the **highest** learning rate tried (3e-4), and PB chose the **highest** λ
+  tried (0.3). A best value at the edge of a grid means a better setting may lie beyond
+  it, so B1 and PB may be under-tuned relative to PA, whose learning rate was the middle
+  value. This could favour PA in ablation 1 and disfavour PB in ablation 2; the report
+  should say so.
+- The grid is not widened now: the test partition has been read, and `configs/sweep.yaml`
+  says "a grid widened after seeing results is a second search".
+- With one tuning seed, differences between candidates are within run-to-run noise.
+  They support no claim about which learning rate an architecture "needs".
 
-### 4.2 PA (longitudinal) learning-rate sensitivity
-- Tuned over {3e-5, 1e-4, 3e-4}. Validation ROC-AUC: 0.606, **0.662** (winner), 0.641.
-- Unlike B1, PA peaks at the *middle* learning rate rather than the highest tried —
-  worth noting as a genuine (mild) negative result if the report wants to claim "longer
-  temporal context trains the same way as single-scan"; it doesn't, and that's a one-line
-  methodological finding (longitudinal attention head needs a lower LR than the
-  single-scan baseline before it degrades).
+### 4.2 Several runs stopped improving almost immediately
+- In `history.csv`, two of PB's three tuning candidates (λ = 0.03 and 0.1) reached their
+  best validation ROC-AUC at epoch 0, and one PA final run (seed 3) also peaked at
+  epoch 0. Several other runs peaked within the first few epochs. Early stopping then
+  ended them 15 epochs later.
+- Implication: on this cohort the models learn little beyond what the pretrained encoder
+  gives at the start, so PB's λ ranking at tuning is noise, and the absolute ROC-AUC
+  values should be read with that in mind. Worth a sentence in Section 5 and a
+  validation-curve figure (`make figures` → `validation_curves.png`).
 
-### 4.3 PB (anatomy-auxiliary) tuning and final results
-- Tuned over `anatomy_weight` in {0.03, 0.1, 0.3} at PA's winning learning rate
-  (1e-4). Validation ROC-AUC: 0.632, 0.634, **0.636** (winner: 0.3).
-- The spread across the three λ values at tuning time was already small (0.632–0.636)
-  — a preview of the eventual null result: see §3 (ablation 2) for the final test-set
-  numbers (PB 0.710 vs. PA 0.725, overlapping CIs, ablation 2 fails per protocol).
+### 4.3 PB blocked: anatomy-target sidecar missing on the training machine (resolved)
+- **What happened**: PB's first tuning candidate exited at startup with
+  `FileNotFoundError: anatomy sidecar not found at
+  $OASIS_ROOT/manifests/anatomy_targets_train.json`.
+- **Root cause**: `build_anatomy` had never run on the training machine, and it needs
+  the OASIS-3 FreeSurfer volumetric spreadsheet, which the MRI preprocessing package did
+  not include.
+- **Blast radius**: `sweep final` refuses to start any arm's final runs until every arm
+  has finished tuning, so this blocked ablation 1's final runs too.
+- **Resolved 2026-12-01**: the spreadsheet was copied from the team's shared Drive into
+  `$OASIS_ROOT`, and `build_anatomy` produced targets for 544 training sessions.
+- **Report framing**: a line in Limitations: derivative data products did not travel
+  with the raw-scan package by default.
 
-### 4.5 PB blocked: anatomy-target sidecar can't be built on this machine
-- **What happened**: the sweep ran unattended overnight. B1 and PA finished tuning
-  cleanly. PB's first candidate started (logged "training proposed_b_anatomy...") but
-  never progressed past that line and left no `history.csv` or checkpoint — the
-  process had exited. Re-running `make tune` reproduced the same failure immediately
-  and surfaced the real error:
-  `FileNotFoundError: anatomy sidecar not found at .../manifests/anatomy_targets_train.json`.
-- **Root cause**: `build_anatomy` (which creates that sidecar) was never run on this
-  machine. It in turn requires the OASIS-3 FreeSurfer volumetric-measures spreadsheet
-  at `$OASIS_ROOT/OASIS3_data_files_full_set/scans/FS-Freesurfer_output/resources/csv/
-  files/OASIS3_Freesurfer_output.csv`, which does not exist under
-  `OASIS_ROOT=C:\Users\anushka\oasis3_data\oasis3_preprocess_994` (confirmed: not
-  found anywhere else on this machine's C: or D: drives either).
-- **Context**: `docs/data/access-log.md` records that a FreeSurfer spreadsheet *was*
-  restored from a supplied archive back on 2026-11-25, with 912 (later noted as 2,677)
-  sessions matched — but that was evidently on a different machine, or a different
-  extraction, than the 994-session preprocess pack this machine's `OASIS_ROOT` points
-  at. The MRI-only preprocess pack used for the real registration/orientation run never
-  included this derivative file.
-- **Blast radius**: this blocks PB's tuning entirely, and because
-  `oasis_dl.cli.sweep final` refuses to start any arm's final-seed runs until *all*
-  arms (B1, PA, PB) have finished tuning, it also currently blocks B1 and PA's
-  final-seed runs — i.e., ablation 1's reportable result is blocked on this too, not
-  just ablation 2.
-- **Not a negative result** — it was a missing-data blocker, not a code defect.
-  **Resolved 2026-12-01**: the spreadsheet was located in the team's shared Drive
-  (`CMPE-258-Project-Data/OASIS3_data_files_full_set/...`), copied to
-  `$OASIS_ROOT/OASIS3_data_files_full_set/scans/FS-Freesurfer_output/resources/csv/
-  files/OASIS3_Freesurfer_output.csv`, and `build_anatomy` ran cleanly (544 sessions
-  with targets). Still worth a line in Limitations, since it's a real example of a
-  derivative data product not travelling with the raw-scan handoff package by default.
-
-### 4.6 Pretraining-corpus overlap caveat (ADR-0011)
-- `brainiac_vit_b` backbone's pretraining corpus has known overlap with part of the
-  evaluation cohort (flagged via a `UserWarning` surfaced in every training run). Per
-  ADR-0011 this doesn't invalidate arm-to-arm comparisons (same backbone, same overlap,
-  on all three arms) but it does mean absolute ROC-AUC numbers should not be compared to
-  external literature baselines without caveating this. This is a limitation to state
-  explicitly in Section 5, not bury in an appendix — it's exactly the kind of thing a
-  reviewer will ask about if unstated.
+### 4.4 Pretraining-corpus overlap (ADR-0011)
+- BrainIAC's pretraining corpus includes OASIS-3 and OASIS-2 (ADR-0011), and every
+  training run prints a `UserWarning` about it. All three arms share the encoder, so
+  arm-to-arm comparisons stay valid, but absolute ROC-AUC values must carry the ADR-0011
+  caveat wherever they appear and must not be compared with published numbers.
 
 ---
 
 ## 5. Limitations (cumulative, for Section 5 / Conclusion)
 
-- **Dataset size after exclusions**: 924/994 sessions; single-site (OASIS-3) only — no
-  external validation cohort tested yet.
-- **Compute**: single-GPU local training; batch size 4 with gradient accumulation ×4 —
-  worth stating as a practical constraint on how large a model/backbone was explorable.
-- **Pretraining overlap caveat** (3.4) limits literature comparability of absolute
-  metrics.
-- **Header-validity exclusions** (1.2) are not random — worth a sentence on whether
-  excluded sessions skew the remaining cohort (e.g., toward particular scanners/sites/
-  years), which would be a selection-bias limitation. *(Not yet checked — add as a to-do
-  if the report needs it.)*
-- **Derivative data products don't automatically travel with a raw-scan handoff
-  package** (4.5) — the FreeSurfer spreadsheet PB's anatomy supervision depends on had
-  to be sourced separately from the MRI preprocessing pack, and as of this writing is
-  missing on the machine running training. Worth a sentence on pipeline/engineering
-  reproducibility if it recurs for other derivatives.
+- **Sample size**: 300 sampled subjects, about 60 in the test partition; 924 of 994
+  sampled sessions preprocessed. Both ablations are underpowered (section 3).
+- **Single source**: OASIS-3 only; no external validation cohort.
+- **Tuning**: one seed, three settings per arm, two arms at a grid edge (4.1).
+- **Weak learning signal**: several runs peaked within the first few epochs (4.2).
+- **Pretraining overlap** (4.4) limits comparison of absolute numbers with the
+  literature.
+- **Compute**: single GPU; batch size 4 with gradient accumulation ×4.
+- **Exclusions may not be random**: the 70 rejected sessions might cluster by scanner,
+  site or year (selection bias). _Not yet checked._
+- **Registration-target decision** (ADR-0012) rests on a comparison run with the old
+  registration (1.1).
 
 ---
 
 ## To-do before report writing
-- [ ] Check whether header-validity exclusions correlate with any cohort covariate
-  (age, diagnosis, site) — selection-bias check for the Limitations section.
-- [ ] Fill in PB tuning, final-seed (×3 per arm), and test-set evaluation results above.
-- [ ] Pull 2-3 qualitative visualization examples (registration before/after, a
-  correctly vs. incorrectly classified case) for Section 4/5 figures.
-- [ ] Decide whether the multi-resolution-pyramid dead end (1.1) is worth a sentence in
-  the report or stays in this log only.
+- [ ] Confirm the 70 vs 71 breakdown from `stage_results.jsonl` and update rule 4a (1.2).
+- [ ] Check whether the 70 exclusions correlate with any covariate (age, label, scanner,
+  year): selection-bias check for Limitations.
+- [ ] State the detectable effect size for both ablations from the per-run bootstrap
+  intervals (section 3).
+- [ ] Pull 2–3 qualitative examples (registration before/after, a correctly and an
+  incorrectly classified case) for Section 4/5 figures.

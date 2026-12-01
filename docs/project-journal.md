@@ -36,12 +36,13 @@ start on real numbers until that was done and trusted.
 ## 2. During preprocessing
 
 ### The bug
-A pilot run on real data was visually QC'd (not just checked for "stage reported
-success") and one subject's every visit came out rotated. Root cause: the rigid
-registration's optimizer (`RegularStepGradientDescent`) was never given per-parameter
-scaling, so rotation (radians) and translation (mm) were optimized on incompatible step
-sizes — rotation was effectively never corrected, and no stage-level check caught it
-because every stage still reported success on malformed output.
+The first full preprocessing pass was visually QC'd (not just checked for "stage
+reported success") and one subject's every visit came out rotated; an automated outline
+check then flagged about 30% of the first 74 sessions. Root cause: the rigid registration
+started from the centre of the image box rather than the head, and its optimizer took
+steps in radians and millimetres as if they were one unit, so heads sitting off-centre
+in their field of view could land in a wrong alignment. No stage-level check caught it
+because every stage still reported success. Details in `docs/failure-analysis.md` §1.1.
 
 A second, independent issue surfaced from the same investigation: some raw scans have
 unusable or missing orientation headers, or other geometry anomalies, that no
@@ -53,11 +54,9 @@ rejected at the `orient` stage, not silently registered badly.
   `593c2c3` (2026-11-29 16:36 PST) — scale fix + headerless-scan rejection;
   `bdedc10` (2026-11-29 19:58 PST) — rewrote the regression test to actually catch the
   bug, plus rejecting two more anomalous files (2D-shape / thick-slice scans).
-- Went through the team's PR review process (Jainil's test plan, Nirupam's review
-  checklist). One discrepancy surfaced and was resolved before proceeding: an internal
-  header scan had over-counted exclusions as 71 instead of 70 (one file,
-  one file had been flagged twice — once for 2D shape, once for odd voxel
-  size — it's one file with both properties). Confirmed 70 before restarting.
+- Followed Jainil's pre-restart test plan (pilot on 15 subjects, visual QC, crash and
+  resume test). Nirupam's review checklist was sent, but no review was recorded on the
+  PR; JNR-10 merged it.
 - Merged to `main` as `c055375` (2026-11-29 20:01 PST), PR #43.
 - `PIPELINE_VERSION` bumped to `0.1.2+registration-scale-fix` so no output could mix
   pre-fix and post-fix versions in one cohort.
@@ -72,106 +71,75 @@ before a clean restart:
 - Cohort manifest restored from its pre-run backup (`oasis3_cohort.csv.bak` — verified
   to differ from the dirty live manifest only in `scan_path`, never in
   `exclusion_reason`, before trusting it).
-- Verified the header check rejected exactly 70 sessions before launching the full run.
+- The header-check count before launching came to 70, not the 71 the PR comment said to
+  expect (69 without orientation, one 2D slice, one 12 mm scan). The run went ahead on the
+  explanation that the 2D slice and the 12 mm scan are one file; that is not yet shown
+  (see `docs/failure-analysis.md` §1.2).
 
 ### The run
-- Started 2026-11-30 ~04:38 UTC (run folder `20261130T043852Z`), monitored at the
-  user's request every 45 completed sessions via a self-pacing check loop (not a fixed
-  time interval — the run's actual pace varied).
+- Started 2026-11-30 ~04:38 UTC (run folder `20261130T043852Z`), checked about every
+  45 completed sessions.
 - Completed 2026-11-30: **924 / 994 sessions succeeded, 70 excluded** (all for
   header-validity reasons), 0 skipped for missing raw data.
 - Old buggy output deleted afterward (9.84 GB freed) once the new run was confirmed good.
 - Local backup mirrored to a second drive via `robocopy` (exit code 3 — files-copied +
   extras-present, both success codes, not a failure despite how some tooling labels
   robocopy's exit codes).
-- A compliance-reviewed handoff zip (`donotcheckin/oasis3_preprocess_handoff_FINAL_924of994.zip`,
-  715 MB — final `.nii.gz` outputs + manifests only, no checkpoints) built for team
-  handoff, kept inside the repo's gitignored `donotcheckin/` directory per the OASIS DUA
-  (recipient scope: project team only).
+- A zip of the final outputs and manifests (715 MB, no checkpoints) was built for team
+  handoff and kept in the repo's gitignored `donotcheckin/` folder. Any transfer of it
+  is recorded in `docs/data/access-log.md`, and only to people with their own OASIS-3
+  approval (Data Use Agreement clause 3).
 
 ---
 
-## 3. Now: training (Part 2)
+## 3. Training (Part 2)
 
-With preprocessing confirmed correct and complete, the project moved to the step the
-plan had explicitly blocked until this point: training the three arms on real data.
+With preprocessing confirmed correct and complete, the project moved to training the
+three arms on real data with the sweep (`configs/sweep.yaml`).
 
 ### A second real bug, caught immediately on real data
 `partition_assignment()` (`src/oasis_dl/cli/_common.py`) crashed on the real manifest:
 a sampled-out row's `partition` column is blank, which pandas reads back as `NaN`, not
-an empty string — `str(float("nan"))` is the non-empty string `"nan"`, which reached
-`Partition("nan")` and raised. This never showed up against the synthetic cohort because
-the synthetic fixtures didn't happen to include a sampled-out row shaped that way.
-- Fixed by skipping `NaN` partitions explicitly before the `str()` conversion, with a
-  regression test (`tests/unit/test_cli_common.py`) added.
-- Committed `601e804` (2026-11-30 22:41 PST) on branch
-  `mohit/fix-partition-assignment-nan`, pushed — **no PR opened yet** (team convention
-  per Nirupam: everything goes through a PR, including this).
+an empty string, and `str(float("nan"))` is the non-empty string `"nan"`, which reached
+`Partition("nan")` and raised. The synthetic fixtures never included such a row.
+- Fixed in `601e804` with a regression test (PR #44). Every training and evaluation run
+  recorded this commit, so it was merged into `main` unchanged to keep the run records
+  traceable (ADR-0008).
 
-### Sweep status as of now (2026-12-01, ~02:00 PST)
-Tuning (`configs/sweep.yaml`, tuning seed 42) is complete for all three arms:
-- **B1 (baseline)**: learning rates {3e-5, 1e-4, 3e-4} → validation ROC-AUC
-  {0.608, 0.613, **0.659**}. Winner: 3e-4.
-- **PA (longitudinal)**: learning rates {3e-5, 1e-4, 3e-4} → validation ROC-AUC
-  {0.606, **0.662**, 0.641}. Winner: 1e-4.
-- **PB (anatomy-auxiliary)**: `anatomy_weight` {0.03, 0.1, 0.3} (at PA's winning
-  learning rate) → validation ROC-AUC {0.632, 0.634, **0.636**}. Winner: 0.3.
-- No errors in training logs; one expected, documented `UserWarning` about
-  `brainiac_vit_b`'s pretraining-corpus overlap (ADR-0011) on every run.
+### PB blocked, then unblocked (2026-12-01)
+PB's first tuning candidate exited at startup: its anatomy-target sidecar did not exist,
+because the FreeSurfer spreadsheet `build_anatomy` needs was not on the training
+machine. The sweep refuses to start any final runs until every arm has finished tuning,
+so this blocked ablation 1's final runs too. The spreadsheet was copied from the team's
+shared Drive into `$OASIS_ROOT` and `build_anatomy` produced targets for 544 training
+sessions. Details in `docs/failure-analysis.md` §4.3.
 
-`make final` completed all 9 runs (3 arms × seeds 1/2/3) by ~03:36 PST. `make
-evaluate-final --tuning-complete` then read the test partition once per run (bootstrap,
-1000 resamples) — the first and only time the test set was touched. Seed-averaged test
-ROC-AUC with across-seed 95% CI:
+### The sweep
+- Tuning: three settings per arm on seed 42, chosen on validation ROC-AUC
+  (`experiments/tuning/selection.json`). B1 chose learning rate 3e-4, PA 1e-4, and PB
+  λ = 0.3 at PA's learning rate. B1 and PB chose the edge of their grid
+  (`docs/failure-analysis.md` §4.1).
+- Final runs: each arm's chosen setting on seeds 1, 2 and 3, all from commit `601e804`
+  with a clean checkout.
+- Test: `make evaluate-final` read the test partition once per final run, with the
+  threshold from validation and 1000 bootstrap resamples over test subjects.
+- Run records for all 18 runs are in `experiments/` (PR #46). The results table and
+  figures are generated from them with `make report` and `make figures`; the figures
+  also need each run's `artifacts/test_predictions.csv`, which stays on the training
+  machine because it holds subject IDs.
 
-| Arm | test ROC-AUC | 95% CI |
-|---|---|---|
-| B1 (baseline) | 0.689 | [0.657, 0.722] |
-| PA (longitudinal) | 0.725 | [0.699, 0.754] |
-| PB (anatomy) | 0.710 | [0.691, 0.743] |
-
-**Ablation 1 (B1 vs. PA): no detectable difference.** PA trends higher, but the
-intervals overlap — per the protocol's own pre-registered rule, this is reported as
-underpowered at this sample size (60 test subjects), not as a confirmed finding either
-way.
-
-**Ablation 2 (PA vs. PB): fails.** PB's point estimate is lower than PA's, with
-heavily overlapping intervals — the anatomy-supervision auxiliary objective did not
-improve the representation at the tested λ (0.3).
-
-`make report` and `make figures` both ran cleanly afterward
-(`results/tables/results.{csv,md}`, `results/figures/*.png`). Full writeup in
-`docs/failure-analysis.md` §3 and §4.3.
-
-### Blocked (2026-12-01): PB needs a FreeSurfer spreadsheet this machine doesn't have
-The sweep ran unattended overnight; B1 and PA finished tuning cleanly, but PB's first
-candidate never got past its startup log line and the process had exited by the time
-anyone checked. Re-running surfaced the real cause: PB needs an anatomy-target sidecar
-(`build_anatomy`), which in turn needs the OASIS-3 FreeSurfer volumetric-measures
-spreadsheet — and that file was never copied onto this machine's `OASIS_ROOT`
-(`C:\Users\anushka\oasis3_data\oasis3_preprocess_994`), only the raw MRI preprocess
-pack was. `docs/data/access-log.md` shows this spreadsheet *was* available back on
-2026-11-25 (912+ matched sessions), evidently on a different machine/extraction.
-
-This blocked more than PB: `oasis_dl.cli.sweep final` refuses to start *any* arm's
-final-seed runs until every arm (B1, PA, PB) has finished tuning, so ablation 1's
-final-seed/test-evaluation result was blocked on this too, not just ablation 2.
-
-**Resolved same day.** The file was found in the team's shared Google Drive
-(`CMPE-258-Project-Data` folder → `OASIS3_data_files_full_set/...`), copied into place
-under `$OASIS_ROOT`, and `build_anatomy` ran cleanly (544 training sessions with
-targets, direction sanity check passed). PB's tuning is now running. See
-`docs/failure-analysis.md` §4.5 for the full root-cause writeup.
+### Outcome
+Both ablations fail their pre-registered criteria: neither gap is larger than the
+spread across seeds, so both are reported as **no detectable difference**, and as
+underpowered at about 60 test subjects (protocol amendment 2026-11-22). See
+`docs/failure-analysis.md` §3 for how to read the generated table: its across-seed
+interval is the min–max of three seeds, not a confidence interval.
 
 ### What's next
-1. ~~PB tuning~~ — done.
-2. ~~Final-seed runs (9 total)~~ — done.
-3. ~~`make evaluate-final`~~ — done; both ablations answered (see table above).
-4. ~~`make report` / `make figures`~~ — done.
-5. Open the PR for `mohit/fix-partition-assignment-nan` (outstanding — not yet done).
-6. Write up the actual report sections (Methodology, Experiments, and especially
-   Section 5 Failure Analysis) using `docs/failure-analysis.md` as source material —
-   the pipeline's experimental work is now complete; what remains is writing.
+1. Write the report sections (Methodology, Experiments, Section 5) from the generated
+   table and figures, using `docs/failure-analysis.md` as source material.
+2. Finish the to-do list at the end of `docs/failure-analysis.md` (70 vs 71 breakdown,
+   selection-bias check, detectable effect size).
 
 See [`docs/failure-analysis.md`](failure-analysis.md) for the failure/ablation/
 limitations log that feeds the final report's Section 5, kept separate from this
