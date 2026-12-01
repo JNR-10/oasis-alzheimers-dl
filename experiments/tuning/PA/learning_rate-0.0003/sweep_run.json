@@ -1,0 +1,11 @@
+{
+  "arm": "PA",
+  "base_overrides": [],
+  "completed": true,
+  "experiment": "proposed_a_longitudinal",
+  "overrides": {
+    "training.learning_rate": 0.0003
+  },
+  "seed": 42,
+  "stage": "tuning"
+}
