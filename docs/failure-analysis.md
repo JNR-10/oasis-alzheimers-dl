@@ -128,8 +128,10 @@ across-seed range. The report must name which interval it shows (evaluation.md).
 Per-run intervals in `results.json` bootstrap each model's own ROC-AUC independently,
 so they cannot be subtracted to get an interval on the *difference*. To say how big a
 gap this test set could have detected, each pair of same-seed runs is compared
-directly: predictions matched visit by visit on the same test visits (the command
-refuses if the two runs did not score the same visits in the same order), test
+directly: predictions paired row by row (both runs read the same frozen manifest, and
+the command refuses unless both list the same subjects and labels in the same order;
+the predictions file has no session column, so this is the strongest check it can
+make), test
 subjects resampled with replacement 1000 times (seed 0, all of a subject's visits
 moved together, both models scored on each draw), and ROC-AUC(second) − ROC-AUC(first)
 computed on each draw.
@@ -137,17 +139,22 @@ computed on each draw.
 The numbers come from `make compare` (`python -m oasis_dl.cli.compare`), which writes
 `experiments/final/paired_differences.md` and `.csv`: per seed, the difference, its 95%
 interval, and the smallest difference the test set would find with 80% power
-("detectable"), plus the mean difference over seeds. It reads each run's
+("detectable"), plus the mean difference over seeds. "Detectable" counts test-sampling
+variance only, not how much results move between training seeds, so it is a lower
+bound on the gap the pre-registered "beyond run-to-run spread" rule could detect. It reads each run's
 `artifacts/test_predictions.csv`, which exists only on the training machine, so it must
 be run there and its output committed **before the data is deleted**. The output holds
 numbers only. _tbd_ until that output is committed. (A first scratch analysis by the
 same procedure is in the PR that added this section; it is superseded by the generated
 table.)
 
-**How to read it.** Compare the **mean difference** over seeds with the **detectable**
-size. A mean difference well below the detectable size is the concrete form of
-"underpowered" the 2026-11-22 amendment asks the report to state. Do not single out
-one seed whose interval excludes 0: with six intervals at 95%, one excluding 0 by
+**How to read it.** The 2026-11-22 amendment: "a null is only informative here if the
+interval excludes effects large enough to matter, and the report says which effects it
+could not have detected." So the report states, from the intervals, which differences
+the test set rules out and which it cannot, with "detectable" as the one-number summary.
+The protocol fixes no threshold for an effect "large enough to matter"; the report
+must not invent one after seeing the numbers, only state the intervals. Do not single
+out one seed whose interval excludes 0: with six intervals at 95%, one excluding 0 by
 chance alone is unsurprising, and the pre-registered rule judges the gap against the
 spread across seeds, not one seed.
 
@@ -209,22 +216,27 @@ spread across seeds, not one seed.
 - **Pretraining overlap** (4.4) limits comparison of absolute numbers with the
   literature.
 - **Compute**: single GPU; batch size 4 with gradient accumulation ×4.
-- **Exclusions are not random — confirmed on three covariates (2026-12-01).**
+- **Exclusions are not random (checked 2026-12-01).** All of them come from 1.5T
+  scanners; they also lean younger and impaired (descriptive only). These figures come
+  from an analysis not yet committed (see to-do).
   - **Scanner (large confound).** 69 of 70 excluded sessions were acquired on a
     Siemens "Vision" scanner (1.5T), 1 on a "Sonata" (1.494T) — i.e. **100% of
     exclusions are on 1.5T scanners.** Of the 924 sessions that succeeded, only 18
     (1.9%) are on a 1.5T scanner (Sonata/Avanto); the other 906 (98.1%) are 3.0T
     (TrioTim, Biograph_mMR, MAGNETOM_Vida). The header-validity failure this project
-    rejects on comes from one old scanner model's file export; the subjects it removes
-    are a side effect of who was scanned on that model.
+    rejects on is tied to those scanners' files (untested why); the subjects it removes
+    follow from who was scanned on them.
   - **Age.** Excluded sessions skew younger: mean age at visit 66.3 (median 67.8,
     n=69) vs. 70.2 (median 70.7, n=923) for the rest — Welch's t = -2.73, p = 0.008.
     The test treats sessions as independent, but a subject contributes several
     sessions, so the p-value overstates certainty; read the gap as descriptive. Whether
     it is separate from the scanner confound is not checked here.
   - **Label.** Of the 70, 58 fall in a partition with a known label (40 unimpaired,
-    18 impaired): 31.0% impaired, versus 13.9% (125/901) for the rest — over twice
-    the base rate, on a small count (58), with no significance test.
+    18 impaired): 31.0% impaired, about twice the rate in the rest of the cohort, on a
+    small count (58), with no significance test. The rest was first given as 13.9%
+    (125/901), but 901 is the cohort's total target-visit count before preprocessing,
+    which would include the 58; without them it would be 12.7% (107/843). _tbd_: which
+    denominator was used.
   - **Report framing**: this is not a minor caveat — rule 4a's exclusion is
     confounded with scanner almost completely, and leans toward younger and impaired
     sessions. The 924-session cohort actually used
@@ -241,7 +253,9 @@ spread across seeds, not one seed.
 - [x] Check whether the 70 exclusions correlate with age, label, or scanner
   (section 5) — done 2026-12-01, using the fuller OASIS-3 metadata
   (`OASIS3_MR_json.csv`, `OASIS3_UDSa1_participant_demo.csv`). Scanner is a near-total
-  confound (100% of exclusions on 1.5T); age and label lean are smaller but real.
+  confound (100% of exclusions on 1.5T); the age and label leans are descriptive only.
+- [ ] Commit the bias-check analysis (numbers-only output) so its figures are generated,
+  not typed, and confirm the label-lean denominator (section 5).
 - [ ] Run `make compare` on the training machine and commit
   `experiments/final/paired_differences.{md,csv}` before the data is deleted (3.1).
 - [ ] Record in `docs/data/access-log.md` where `OASIS3_MR_json.csv` and
