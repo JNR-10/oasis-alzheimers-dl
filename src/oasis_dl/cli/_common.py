@@ -41,8 +41,10 @@ COLLATE = {"single_scan": single_scan_collate, "sequence": collate_sequences}
 def partition_assignment(manifest_path: Path) -> dict[SubjectId, Partition]:
     """Subject -> partition, read back from the frozen manifest.
 
-    ``build_cohort`` writes the same partition value on every row of a subject, so
-    collapsing by subject id here cannot disagree with itself.
+    ``build_cohort`` writes a subject's partition on each of its in-cohort rows and
+    leaves it blank on excluded rows (sampled out, or removed by an inclusion rule).
+    Blank rows are skipped, so collapsing by subject id here cannot disagree with
+    itself.
     """
     frame = read_manifest(manifest_path)
     assignment: dict[SubjectId, Partition] = {}
@@ -51,7 +53,7 @@ def partition_assignment(manifest_path: Path) -> dict[SubjectId, Partition]:
         # empty string, so `str(record["partition"])` would otherwise yield "nan".
         if pd.isna(record["partition"]):
             continue
-        partition = str(record["partition"])
+        partition = str(record["partition"]).strip()
         if partition:
             assignment[SubjectId(str(record["subject_id"]))] = Partition(partition)
     return assignment

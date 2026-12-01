@@ -43,3 +43,32 @@ class TestPartitionAssignment:
         )
         assignment = partition_assignment(manifest)
         assert assignment == {SubjectId("OAS1"): Partition.TRAIN}
+
+    def test_skips_a_whitespace_only_partition(self, tmp_path: Path) -> None:
+        manifest = tmp_path / "manifest.csv"
+        _write_manifest(
+            manifest,
+            [
+                {
+                    "subject_id": "OAS1",
+                    "session_id": "OAS1_MR_d0001",
+                    "partition": "test",
+                    "days_from_entry": 1,
+                    "scan_path": "x",
+                    "label": 1,
+                    "is_target_visit": True,
+                    "exclusion_reason": "",
+                },
+                {
+                    "subject_id": "OAS1",
+                    "session_id": "OAS1_MR_d0002",
+                    "partition": " ",
+                    "days_from_entry": 2,
+                    "scan_path": "x",
+                    "label": "",
+                    "is_target_visit": False,
+                    "exclusion_reason": "preprocessing_failed:orient",
+                },
+            ],
+        )
+        assert partition_assignment(manifest) == {SubjectId("OAS1"): Partition.TEST}
