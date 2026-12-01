@@ -188,7 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mr-json", type=Path, required=True)
     parser.add_argument("--uds-a1", type=Path, required=True)
     parser.add_argument(
-        "--out", type=Path, default=Path("docs/data/exclusion_bias_check"),
+        "--out",
+        type=Path,
+        default=Path("docs/data/exclusion_bias_check"),
         help="output path without extension",
     )
     args = parser.parse_args(argv)
@@ -201,14 +203,54 @@ def main(argv: list[str] | None = None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     frame = pd.DataFrame(
         [
-            {"covariate": "impaired_rate", "group": "excluded", "n": label["failed_n_known_label"], "value": label["failed_impaired_rate"]},
-            {"covariate": "impaired_rate", "group": "rest", "n": label["succeeded_n_known_label"], "value": label["succeeded_impaired_rate"]},
-            {"covariate": "mean_age", "group": "excluded", "n": age["failed_n"], "value": age["failed_mean_age"]},
-            {"covariate": "mean_age", "group": "rest", "n": age["rest_n"], "value": age["rest_mean_age"]},
-            {"covariate": "median_age", "group": "excluded", "n": age["failed_n"], "value": age["failed_median_age"]},
-            {"covariate": "median_age", "group": "rest", "n": age["rest_n"], "value": age["rest_median_age"]},
-            {"covariate": "frac_1_5t", "group": "excluded", "n": scanner["failed_n"], "value": scanner["failed_n_1_5t"] / scanner["failed_n"]},
-            {"covariate": "frac_1_5t", "group": "rest", "n": scanner["rest_n"], "value": scanner["rest_n_1_5t"] / scanner["rest_n"]},
+            {
+                "covariate": "impaired_rate",
+                "group": "excluded",
+                "n": label["failed_n_known_label"],
+                "value": label["failed_impaired_rate"],
+            },
+            {
+                "covariate": "impaired_rate",
+                "group": "rest",
+                "n": label["succeeded_n_known_label"],
+                "value": label["succeeded_impaired_rate"],
+            },
+            {
+                "covariate": "mean_age",
+                "group": "excluded",
+                "n": age["failed_n"],
+                "value": age["failed_mean_age"],
+            },
+            {
+                "covariate": "mean_age",
+                "group": "rest",
+                "n": age["rest_n"],
+                "value": age["rest_mean_age"],
+            },
+            {
+                "covariate": "median_age",
+                "group": "excluded",
+                "n": age["failed_n"],
+                "value": age["failed_median_age"],
+            },
+            {
+                "covariate": "median_age",
+                "group": "rest",
+                "n": age["rest_n"],
+                "value": age["rest_median_age"],
+            },
+            {
+                "covariate": "frac_1_5t",
+                "group": "excluded",
+                "n": scanner["failed_n"],
+                "value": scanner["failed_n_1_5t"] / scanner["failed_n"],
+            },
+            {
+                "covariate": "frac_1_5t",
+                "group": "rest",
+                "n": scanner["rest_n"],
+                "value": scanner["rest_n_1_5t"] / scanner["rest_n"],
+            },
         ]
     )
     csv_path = args.out.with_suffix(".csv")
