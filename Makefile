@@ -5,7 +5,7 @@
 PYTHON ?= python
 EXP    ?= baseline_single_scan
 
-.PHONY: help setup install lint format typecheck test check cohort preprocess train evaluate ablation tune final evaluate-final sweep-status report figures clean
+.PHONY: help setup install lint format typecheck test check cohort preprocess train evaluate ablation tune final evaluate-final sweep-status report figures compare clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -83,6 +83,9 @@ report:  ## Regenerate result tables from recorded runs (reads records, reruns n
 
 figures:  ## Draw the results figures from recorded runs into results/figures
 	$(PYTHON) -m oasis_dl.cli.figures --runs $(RUNS)
+
+compare:  ## Paired test ROC-AUC differences between arms (needs test predictions)
+	$(PYTHON) -m oasis_dl.cli.compare --runs $(RUNS) --out $(RUNS)/paired_differences
 
 # --- housekeeping ----------------------------------------------------------
 

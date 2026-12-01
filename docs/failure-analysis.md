@@ -112,8 +112,8 @@ across-seed range. The report must name which interval it shows (evaluation.md).
   ROC-AUC beyond run-to-run spread"), **ablation 1 fails: no detectable difference.**
 - Per the 2026-11-22 amendment, this is reported as **underpowered**, not as evidence
   that longitudinal information does not help, and "the report says which effects it
-  could not have detected". With about 60 test subjects the per-run bootstrap intervals
-  are wide; the report should state the gap size those intervals cannot rule out.
+  could not have detected". With about 60 test subjects the test set can only detect
+  large gaps; section 3.1 says how large.
 
 ### Ablation 2 — does anatomy supervision help? (PA vs. PB)
 - PB's mean test ROC-AUC is not above PA's, and the difference is smaller than the
@@ -126,28 +126,30 @@ across-seed range. The report must name which interval it shows (evaluation.md).
 
 ### 3.1 Detectable effect size (paired, subject-cluster bootstrap)
 Per-run intervals in `results.json` bootstrap each model's own ROC-AUC independently,
-so they cannot be subtracted to get an interval on the *difference*. To answer "how
-big a gap could this test set have detected," each pair of same-seed runs was compared
-directly: predictions matched row-for-row on the same 192 test visits (order confirmed
-identical across arms and seeds — same frozen manifest, no shuffling), 60 test subjects
-resampled with replacement 1000 times (seed 0, all of a subject's visits moved
-together), and visit-level AUC(model 2) − AUC(model 1) computed on each resample.
-Scratch analysis only — no prediction file or subject/session ID is reproduced here.
+so they cannot be subtracted to get an interval on the *difference*. To say how big a
+gap this test set could have detected, each pair of same-seed runs is compared
+directly: predictions matched visit by visit on the same test visits (the command
+refuses if the two runs did not score the same visits in the same order), test
+subjects resampled with replacement 1000 times (seed 0, all of a subject's visits
+moved together, both models scored on each draw), and ROC-AUC(second) − ROC-AUC(first)
+computed on each draw.
 
-| Comparison | Seed | Observed AUC diff | 95% interval |
-|---|---|---|---|
-| B1 → PA | 1 | 0.0961 | [0.0345, 0.1719] |
-| B1 → PA | 2 | 0.0004 | [-0.0950, 0.1009] |
-| B1 → PA | 3 | 0.0107 | [-0.0741, 0.1269] |
-| PA → PB | 1 | -0.0578 | [-0.1258, 0.0209] |
-| PA → PB | 2 | 0.0210 | [-0.0172, 0.0583] |
-| PA → PB | 3 | -0.0080 | [-0.0708, 0.0583] |
+The numbers come from `make compare` (`python -m oasis_dl.cli.compare`), which writes
+`experiments/final/paired_differences.md` and `.csv`: per seed, the difference, its 95%
+interval, and the smallest difference the test set would find with 80% power
+("detectable"), plus the mean difference over seeds. It reads each run's
+`artifacts/test_predictions.csv`, which exists only on the training machine, so it must
+be run there and its output committed **before the data is deleted**. The output holds
+numbers only. _tbd_ until that output is committed. (A first scratch analysis by the
+same procedure is in the PR that added this section; it is superseded by the generated
+table.)
 
-Every interval contains 0 except seed 1's B1→PA comparison. Reading this together with
-the across-seed result above: on one of three seeds, PA clears B1 by an amount this
-test set could detect; on the other two, it cannot rule out no difference at all. This
-is the concrete "effect size the test set could have detected" the protocol asks the
-report to state, rather than leaving the null result as an unquantified "no difference."
+**How to read it.** Compare the **mean difference** over seeds with the **detectable**
+size. A mean difference well below the detectable size is the concrete form of
+"underpowered" the 2026-11-22 amendment asks the report to state. Do not single out
+one seed whose interval excludes 0: with six intervals at 95%, one excluding 0 by
+chance alone is unsurprising, and the pre-registered rule judges the gap against the
+spread across seeds, not one seed.
 
 ---
 
@@ -213,19 +215,19 @@ report to state, rather than leaving the null result as an unquantified "no diff
     exclusions are on 1.5T scanners.** Of the 924 sessions that succeeded, only 18
     (1.9%) are on a 1.5T scanner (Sonata/Avanto); the other 906 (98.1%) are 3.0T
     (TrioTim, Biograph_mMR, MAGNETOM_Vida). The header-validity failure this project
-    rejects on is almost entirely a property of one old scanner model's file export,
-    not a property of the subjects or their disease status.
+    rejects on comes from one old scanner model's file export; the subjects it removes
+    are a side effect of who was scanned on that model.
   - **Age.** Excluded sessions skew younger: mean age at visit 66.3 (median 67.8,
     n=69) vs. 70.2 (median 70.7, n=923) for the rest — Welch's t = -2.73, p = 0.008.
-    Plausibly downstream of the scanner confound (the old scanner may have been used
-    earlier in the study, or at a site/era with a younger recruitment pattern) rather
-    than an independent effect; not disentangled here.
+    The test treats sessions as independent, but a subject contributes several
+    sessions, so the p-value overstates certainty; read the gap as descriptive. Whether
+    it is separate from the scanner confound is not checked here.
   - **Label.** Of the 70, 58 fall in a partition with a known label (40 unimpaired,
     18 impaired): 31.0% impaired, versus 13.9% (125/901) for the rest — over twice
-    the base rate, on a small count (58).
+    the base rate, on a small count (58), with no significance test.
   - **Report framing**: this is not a minor caveat — rule 4a's exclusion is
-    confounded with scanner almost completely, and with age and label to a smaller,
-    but still statistically detectable, degree. The 924-session cohort actually used
+    confounded with scanner almost completely, and leans toward younger and impaired
+    sessions. The 924-session cohort actually used
     for training is systematically older and more 3T-scanner-heavy than the full
     994-session draw. State this plainly in Limitations, not just in this log.
 - **Registration-target decision** (ADR-0012) rests on a comparison run with the old
@@ -240,7 +242,9 @@ report to state, rather than leaving the null result as an unquantified "no diff
   (section 5) — done 2026-12-01, using the fuller OASIS-3 metadata
   (`OASIS3_MR_json.csv`, `OASIS3_UDSa1_participant_demo.csv`). Scanner is a near-total
   confound (100% of exclusions on 1.5T); age and label lean are smaller but real.
-- [x] State the detectable effect size for ablation 1 from a paired bootstrap (3.1) —
-  done 2026-12-01. Ablation 2 (PA vs. PB) also included in the same table.
+- [ ] Run `make compare` on the training machine and commit
+  `experiments/final/paired_differences.{md,csv}` before the data is deleted (3.1).
+- [ ] Record in `docs/data/access-log.md` where `OASIS3_MR_json.csv` and
+  `OASIS3_UDSa1_participant_demo.csv` came from (used for the bias check).
 - [ ] Pull 2–3 qualitative examples (registration before/after, a correctly and an
   incorrectly classified case) for Section 4/5 figures.

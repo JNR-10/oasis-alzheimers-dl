@@ -21,8 +21,13 @@ make final           # each arm's chosen setting, once per final seed
 make evaluate-final  # reads test once per final run; only when everything above is done
 make report          # results table from experiments/final
 make figures         # PNGs in results/figures
+make compare         # paired arm differences: experiments/final/paired_differences.{md,csv}
 make sweep-status    # what is done, at any point
 ```
+
+`make figures` and `make compare` read the test predictions, which never leave the
+training machine. Run both, and commit `paired_differences.{md,csv}` (numbers only),
+before the data is deleted: neither can be rebuilt afterwards.
 
 If a step crashes, run the same command again: finished runs are skipped and an
 unfinished run resumes from its `artifacts/last.pt`. Extra Hydra overrides go in
