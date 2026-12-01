@@ -1,0 +1,140 @@
+{
+  "config": {
+    "data": {
+      "anatomy_sidecar_path": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994/manifests/anatomy_targets_train.json",
+      "augmentation": {
+        "enabled": true,
+        "intensity_sigma": 0.05,
+        "rotation_degrees": 5,
+        "scale_range": [
+          0.95,
+          1.05
+        ],
+        "translation_voxels": 4
+      },
+      "inclusion": {
+        "max_assessment_gap_days": 180,
+        "min_visits_for_longitudinal": 2,
+        "require_preprocessing_success": true
+      },
+      "intensity_normalization": "zscore",
+      "longitudinal_subset_only": true,
+      "manifest_path": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994/manifests/oasis3_cohort.csv",
+      "max_sequence_length": 3,
+      "modalities": [
+        "T1w"
+      ],
+      "name": "oasis3_longitudinal",
+      "registration_target": "within_subject_then_template",
+      "root": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994/raw/oasis3",
+      "sampling": {
+        "max_subjects": 300,
+        "sample_seed": 20261122
+      },
+      "split_ratios": [
+        0.6,
+        0.2,
+        0.2
+      ],
+      "split_seed": 42,
+      "volume_shape": [
+        96,
+        96,
+        96
+      ],
+      "voxel_size_mm": [
+        1.7708333333333333,
+        2.1458333333333335,
+        1.6875
+      ]
+    },
+    "encoder": {
+      "backbone": "vit_base_16",
+      "checkpoint_path": "C:\\Users\\<owner>\\Downloads\\Mohit\\oasis-alzheimers-dl\\checkpoints\\BrainIAC.ckpt",
+      "embedding_dim": 768,
+      "in_channels": 1,
+      "name": "vit_base_brainiac",
+      "pretrained": "brainiac_vit_b",
+      "volume_shape": [
+        96,
+        96,
+        96
+      ]
+    },
+    "evaluation": {
+      "checkpoint_path": "???",
+      "confidence_level": 0.95,
+      "n_resamples": 1000,
+      "report_per_subject": true,
+      "report_per_visit": true,
+      "seed": 42,
+      "threshold_objective": "youden"
+    },
+    "experiment": {
+      "arm": "B1",
+      "description": "3D ResNet over the target visit only. Receives the same visit sequences as the longitudinal arms and reads only the final position, so the two arms of ablation 1 consume identical data and differ solely in how much of it the model may use.",
+      "name": "baseline_single_scan"
+    },
+    "model": {
+      "anatomy_head": null,
+      "classification_head": {
+        "dropout": 0.3
+      },
+      "encoder": {
+        "backbone": "vit_base_16",
+        "checkpoint_path": "C:\\Users\\<owner>\\Downloads\\Mohit\\oasis-alzheimers-dl\\checkpoints\\BrainIAC.ckpt",
+        "embedding_dim": 768,
+        "in_channels": 1,
+        "name": "vit_base_brainiac",
+        "pretrained": "brainiac_vit_b",
+        "volume_shape": [
+          96,
+          96,
+          96
+        ]
+      },
+      "name": "shared_encoder",
+      "temporal": null
+    },
+    "paths": {
+      "checkpoint_dir": "./checkpoints",
+      "data_root": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994",
+      "results_dir": "./results"
+    },
+    "training": {
+      "accumulate_grad_batches": 4,
+      "batch_size": 4,
+      "class_weighting": "balanced",
+      "collate": "single_scan",
+      "deterministic": true,
+      "early_stopping_metric": "roc_auc",
+      "early_stopping_patience": 15,
+      "learning_rate": 0.0003,
+      "max_epochs": 60,
+      "mixed_precision": true,
+      "num_workers": 4,
+      "resume": false,
+      "seed": 42,
+      "weight_decay": 0.0001
+    }
+  },
+  "experiment": "baseline_single_scan",
+  "git_commit": "601e804450ee6590f0457bfcafab97be079b8eaa",
+  "git_dirty": false,
+  "gpu": "NVIDIA GeForce RTX 5090",
+  "manifest_path": "C:\\Users\\<owner>\\oasis3_data\\oasis3_preprocess_994\\manifests\\oasis3_cohort.csv",
+  "packages": {
+    "monai": "1.6.2",
+    "nibabel": "5.5.0",
+    "numpy": "2.5.5",
+    "pandas": "3.1.1",
+    "scikit-learn": "1.9.1",
+    "torch": "2.11.0+cu128",
+    "torchio": "1.2.1"
+  },
+  "platform": "Windows-11-10.0.26200-SP0",
+  "python_version": "3.12.16",
+  "run_id": "learning_rate-0.0003",
+  "seed": 42,
+  "timestamp": "2026-12-01T07:00:18.989010+00:00"
+}

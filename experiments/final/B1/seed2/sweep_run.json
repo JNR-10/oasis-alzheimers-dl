@@ -1,0 +1,11 @@
+{
+  "arm": "B1",
+  "base_overrides": [],
+  "completed": true,
+  "experiment": "baseline_single_scan",
+  "overrides": {
+    "training.learning_rate": 0.0003
+  },
+  "seed": 2,
+  "stage": "final"
+}
