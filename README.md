@@ -86,7 +86,8 @@ offered here is the controlled comparison — see
 ├── configs/                 Composable experiment configs
 ├── tests/                   Unit and integration tests
 ├── experiments/             Per-run records: config, commit, seed, metrics
-└── data/ results/           Gitignored. Nothing here is ever committed.
+├── results/                 Generated tables and figures, committed by team decision
+└── data/                    Gitignored. Nothing here is ever committed.
 ```
 
 ## Getting started
