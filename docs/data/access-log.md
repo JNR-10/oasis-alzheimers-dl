@@ -35,7 +35,7 @@ over an SSH tunnel under a new account. It is a different host from the Part 0 m
 | Authorized by | all teammates agreed on 2026-12-10; recorded here by Mohit Manoj Barade |
 | Basis | the Part 0 team decision and Data Use Agreement check above, applied under the same condition: only the DUA signer uses the machine and nobody else can access the data. The agreement's terms were checked against the Part 0 question only, and this entry does not add a separate check of the new machine's ownership. Not confirmed with OASIS |
 | Isolation (nobody else can access the data) | confirmed by Mohit Manoj Barade, 2026-12-10 |
-| Physical OASIS data on this machine as of this entry | none; no transfer has been made yet. Update this row when one is |
+| Physical OASIS data on this machine as of this entry | copied 2026-12-10 by Mohit Manoj Barade from his backup: the final preprocessed handoff archive and its unpacked contents (preprocessed volumes for 924 of the 994 sampled sessions, the post-preprocessing cohort manifest, and preprocessing run logs with QC montages), plus the anatomy-target sidecar built from the FreeSurfer spreadsheet. No raw scans and no FreeSurfer spreadsheet. The BrainIAC checkpoint is also there; it is not OASIS data |
 | Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine when the work that needs it is done, and no later than project end; the deletion date is to be logged here when it happens |
 
 ## OASIS-3
