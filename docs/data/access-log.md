@@ -22,6 +22,21 @@ BrainIAC checkpoint were permitted on that machine.
 | Physical OASIS data on this machine as of this entry | none |
 | Physical OASIS data on this machine, 2026-11-29 | one subject's scans (2 visits) for a QC pilot, not the full cohort |
 | Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine once training is done, and no later than project end; the deletion date is to be logged here when it happens |
+| Deletion performed | OASIS data deleted from this machine on 2026-12-02, confirmed by Mohit Manoj Barade on 2026-12-10. Access to the machine has since ended |
+
+## Part 0b — RTX 2080 SUPER (replacement GPU machine)
+
+The Part 0 machine is no longer accessible. Work continues on the RTX 2080 SUPER, a different
+machine reached over an SSH tunnel under a new account. It is a different host from the Part 0 machine.
+
+| Field | Value |
+|---|---|
+| Machine | RTX 2080 SUPER, a different host from Part 0, reached over an SSH tunnel |
+| Authorized by | all teammates agreed on 2026-12-10; recorded here by Mohit Manoj Barade |
+| Basis | the Part 0 team decision and Data Use Agreement check above, applied under the same condition: only the DUA signer uses the machine and nobody else can access the data. The agreement's terms were checked against the Part 0 question only, and this entry does not add a separate check of the new machine's ownership. Not confirmed with OASIS |
+| Isolation (nobody else can access the data) | partly. Checked 2026-12-10: the OASIS data directory is readable by its owner's account only (mode 700), so the machine's other user accounts cannot open it, and no OASIS-derived file sits outside it. The machine is shared and institutionally administered: other accounts exist on it, and its administrators have root access, which file permissions do not restrict. So "only the DUA signer uses the machine" in the basis row does not hold as written; whether owner-only permissions meet clause 4 is a team decision, not yet recorded. Not confirmed with the machine's administrators or with OASIS |
+| Physical OASIS data on this machine as of this entry | copied 2026-12-10 by Mohit Manoj Barade from his backup: the final preprocessed handoff archive and its unpacked contents (preprocessed volumes for 924 of the 994 sampled sessions, the post-preprocessing cohort manifest, and preprocessing run logs with QC montages), plus the anatomy-target sidecar built from the FreeSurfer spreadsheet. No raw scans and no FreeSurfer spreadsheet. The BrainIAC checkpoint is also there; it is not OASIS data |
+| Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine when the work that needs it is done, and no later than project end; the deletion date is to be logged here when it happens |
 
 ## OASIS-3
 
