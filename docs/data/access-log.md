@@ -22,6 +22,21 @@ BrainIAC checkpoint were permitted on that machine.
 | Physical OASIS data on this machine as of this entry | none |
 | Physical OASIS data on this machine, 2026-11-29 | one subject's scans (2 visits) for a QC pilot, not the full cohort |
 | Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine once training is done, and no later than project end; the deletion date is to be logged here when it happens |
+| Deletion performed | OASIS data deleted from this machine on 2026-11-30, as reported by Mohit Manoj Barade on 2026-12-10. Not independently verified. Access to the machine has since ended, so it cannot be re-checked |
+
+## Part 0b — replacement GPU machine
+
+The Part 0 machine is no longer accessible. Work continues on a different machine, reached
+over an SSH tunnel under a new account. It is a different host from the Part 0 machine.
+
+| Field | Value |
+|---|---|
+| Machine | replacement GPU machine, different host from Part 0, reached over an SSH tunnel |
+| Authorized by | all teammates agreed on 2026-12-10; recorded here by Mohit Manoj Barade |
+| Basis | the Part 0 team decision and Data Use Agreement check above, applied under the same condition: only the DUA signer uses the machine and nobody else can access the data. The agreement's terms were checked against the Part 0 question only, and this entry does not add a separate check of the new machine's ownership. Not confirmed with OASIS |
+| Isolation (nobody else can access the data) | confirmed by Mohit Manoj Barade, 2026-12-10 |
+| Physical OASIS data on this machine as of this entry | none; no transfer has been made yet. Update this row when one is |
+| Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine when the work that needs it is done, and no later than project end; the deletion date is to be logged here when it happens |
 
 ## OASIS-3
 
