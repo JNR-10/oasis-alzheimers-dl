@@ -24,14 +24,14 @@ BrainIAC checkpoint were permitted on that machine.
 | Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine once training is done, and no later than project end; the deletion date is to be logged here when it happens |
 | Deletion performed | OASIS data deleted from this machine on 2026-12-02, confirmed by Mohit Manoj Barade on 2026-12-10. Access to the machine has since ended |
 
-## Part 0b — replacement GPU machine
+## Part 0b — RTX 2080 SUPER (replacement GPU machine)
 
-The Part 0 machine is no longer accessible. Work continues on a different machine, reached
-over an SSH tunnel under a new account. It is a different host from the Part 0 machine.
+The Part 0 machine is no longer accessible. Work continues on the RTX 2080 SUPER, a different
+machine reached over an SSH tunnel under a new account. It is a different host from the Part 0 machine.
 
 | Field | Value |
 |---|---|
-| Machine | replacement GPU machine, different host from Part 0, reached over an SSH tunnel |
+| Machine | RTX 2080 SUPER, a different host from Part 0, reached over an SSH tunnel |
 | Authorized by | all teammates agreed on 2026-12-10; recorded here by Mohit Manoj Barade |
 | Basis | the Part 0 team decision and Data Use Agreement check above, applied under the same condition: only the DUA signer uses the machine and nobody else can access the data. The agreement's terms were checked against the Part 0 question only, and this entry does not add a separate check of the new machine's ownership. Not confirmed with OASIS |
 | Isolation (nobody else can access the data) | partly. Checked 2026-12-10: the OASIS data directory is readable by its owner's account only (mode 700), so the machine's other user accounts cannot open it, and no OASIS-derived file sits outside it. The machine is shared and institutionally administered: other accounts exist on it, and its administrators have root access, which file permissions do not restrict. So "only the DUA signer uses the machine" in the basis row does not hold as written; whether owner-only permissions meet clause 4 is a team decision, not yet recorded. Not confirmed with the machine's administrators or with OASIS |
