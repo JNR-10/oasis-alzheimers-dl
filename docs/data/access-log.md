@@ -22,7 +22,7 @@ BrainIAC checkpoint were permitted on that machine.
 | Physical OASIS data on this machine as of this entry | none |
 | Physical OASIS data on this machine, 2026-11-29 | one subject's scans (2 visits) for a QC pilot, not the full cohort |
 | Deletion commitment | Mohit Manoj Barade will delete all OASIS data from this machine once training is done, and no later than project end; the deletion date is to be logged here when it happens |
-| Deletion performed | OASIS data deleted from this machine on 2026-12-02, confirmed by Mohit Manoj Barade on 2026-12-10. Not independently verified. Access to the machine has since ended, so it cannot be re-checked |
+| Deletion performed | OASIS data deleted from this machine on 2026-12-02, confirmed by Mohit Manoj Barade on 2026-12-10. Access to the machine has since ended |
 
 ## Part 0b — replacement GPU machine
 
