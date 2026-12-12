@@ -8,6 +8,7 @@ copy of "how to build it from cfg" is a second place that description could drif
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -28,7 +29,9 @@ from oasis_dl.training.seed import seed_worker
 from oasis_dl.types import Partition, SubjectId, Visit, VisitSequence
 
 __all__ = [
+    "ARM_MODELS",
     "build_model",
+    "check_arm_model",
     "make_loader",
     "partition_assignment",
     "partitioned_sequences",
@@ -36,6 +39,15 @@ __all__ = [
 ]
 
 COLLATE = {"single_scan": single_scan_collate, "sequence": collate_sequences}
+
+ARM_MODELS: Mapping[str, str] = {
+    "B1": "shared_encoder",
+    "PA": "longitudinal_attention",
+    "PB": "longitudinal_attention",
+    "B2": "sota_3dsctf",
+}
+"""The model config each arm must compose. PB shares PA's: its difference is the anatomy
+head, which PA's config leaves null. An arm missing here has no model yet."""
 
 
 def partition_assignment(manifest_path: Path) -> dict[SubjectId, Partition]:
@@ -119,12 +131,47 @@ def _restrict_anatomy(visit: Visit, names: list[str]) -> Visit:
     return replace(visit, anatomy_targets={name: targets[name] for name in names})
 
 
+def check_arm_model(cfg: DictConfig) -> None:
+    """Refuse a config whose model is not the one its arm needs.
+
+    An experiment that forgets ``override /model`` composes the root default,
+    ``shared_encoder``, and would train B1's network under another arm's name: a run that
+    completes, gets recorded and reads as a result. ``sota_3dsctf`` stood that way until
+    2026-12-12.
+
+    Raises:
+        ValueError: If the arm has no model in :data:`ARM_MODELS`, or the config composes
+            a different model from the one listed.
+    """
+    arm = str(cfg.experiment.arm)
+    model = str(cfg.model.name)
+    expected = ARM_MODELS.get(arm)
+    if expected is None:
+        raise ValueError(
+            f"arm {arm} has no model yet (the config composes {model!r}); building it "
+            f"would train another arm's network under {arm}'s name"
+        )
+    if model != expected:
+        raise ValueError(f"arm {arm} needs model {expected!r}, but the config composes {model!r}")
+
+
 def build_model(cfg: DictConfig) -> tuple[LongitudinalModel | SingleScanModel, object]:
     """The arm named by ``cfg.experiment.arm``, and the collate function it reads with.
 
     Built from ``cfg.model`` and the ``cfg.encoder`` it interpolates, never from a
     second description of the architecture.
+
+    Raises:
+        ValueError: If the config's model is not the arm's (:func:`check_arm_model`).
+        NotImplementedError: For B2, until its network is implemented (#22).
     """
+    check_arm_model(cfg)
+    if str(cfg.model.name) == "sota_3dsctf":
+        raise NotImplementedError(
+            "B2 (3DSC-TF) is not implemented yet (#22, protocol amendment of 2026-12-12). "
+            "Build it here from cfg.model, as the other arms are built below."
+        )
+
     encoder_cfg = cfg.model.encoder
     shape = encoder_cfg.volume_shape
     volume_shape: tuple[int, int, int] = (int(shape[0]), int(shape[1]), int(shape[2]))

@@ -1,0 +1,33 @@
+# B2 — 3DSC-TF (Qiang et al., ESWA 2025), adapted to this cohort's volumes.
+#
+# Its own network, not the shared encoder. B2 is a comparison arm outside the two
+# controlled ablations, so it neither shares the BrainIAC weights nor inherits
+# shared_encoder: it trains from scratch, as published.
+#
+# The values are the upstream training script's defaults (3DSC-TF_train.py in
+# github.com/NWPU-903PR/3DSC-TF), with the patch geometry halved because these volumes
+# are 2 mm rather than about 1 mm (protocol amendment of 2026-12-12). Confirm or adjust
+# them while implementing the model, before B2 trains on the real cohort (#22).
+
+name: sota_3dsctf
+
+volume_shape: ${data.volume_shape}
+
+# Upstream: 32^3 voxels at about 1 mm, stride 16. The same physical size at 2 mm.
+patch_size: 16
+patch_stride: 8
+
+# Upstream keeps 60 patches, chosen by a per-patch test between impaired and cognitively
+# normal scans. Labels choose them, so they are fitted on the training partition only
+# (ADR-0001) and recorded with the run.
+n_patches: 60
+
+# Upstream --embed_dim.
+embedding_dim: 96
+
+# The transformer after the per-patch CNNs, as read from the upstream model (#22).
+n_transformer_layers: 4
+
+# Not part of B2. Present so code that asks whether an arm has them gets an answer.
+temporal: null
+anatomy_head: null

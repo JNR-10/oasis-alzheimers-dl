@@ -55,7 +55,7 @@ def _history(run_dir: Path, values: list[str]) -> None:
 class TestSpec:
     def test_the_repository_spec_loads(self) -> None:
         spec = load_spec(sweep.DEFAULT_SPEC)
-        assert [arm.name for arm in spec.arms] == ["B1", "PA", "PB"]
+        assert [arm.name for arm in spec.arms] == ["B1", "PA", "PB", "B2"]
         assert spec.arm("PB").inherit == "PA"
         # Equal tuning budget: every arm tries the same number of settings.
         assert {len(grid_points(arm.grid)) for arm in spec.arms} == {3}
