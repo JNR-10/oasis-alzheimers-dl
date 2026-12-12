@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import SupportsInt, cast
 
 import nibabel as nib
 import numpy as np
@@ -343,9 +344,11 @@ class SyntheticCohort:
                 Visit(
                     subject_id=SubjectId(str(row.subject_id)),
                     session_id=SessionId(str(row.session_id)),
-                    days_from_entry=int(row.days_from_entry),
+                    days_from_entry=int(cast("SupportsInt", row.days_from_entry)),
                     scan_path=Path(str(row.scan_path)),
-                    label=None if pd.isna(raw_label) else Label(int(raw_label)),
+                    label=None
+                    if pd.isna(raw_label)
+                    else Label(int(cast("SupportsInt", raw_label))),
                     anatomy_targets=by_session[str(row.session_id)],
                 )
             )

@@ -31,6 +31,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import SupportsFloat, cast
 
 import pandas as pd
 
@@ -180,7 +181,7 @@ class Oasis3CohortSource:
         gap = int(diffs.loc[nearest_idx])
         if gap > gap_days:
             return None, None
-        return float(cdr.loc[nearest_idx, "CDRTOT"]), gap
+        return float(cast("SupportsFloat", cdr.loc[nearest_idx, "CDRTOT"])), gap
 
     # ----------------------------------------------------------- CohortSource
 
