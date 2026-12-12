@@ -12,16 +12,16 @@ Jainil Narendrakumar Rana · Nirupam Narayana Maladi · Mohit Manoj Barade
 
 ## Status
 
-**Pre-training.** Model, dataset, training-loop, and evaluation components exist and
-can be exercised on synthetic data. No reportable trained model or result exists yet.
+**Report preparation.** Preprocessing and the B1, PA, and PB real-data runs are
+complete. Both core ablations were underpowered and did not meet the protocol's
+criterion for a detectable improvement. See the [report draft](docs/final-report-draft.md),
+[run records](experiments/final/), and
+[paired differences](experiments/final/paired_differences.md).
 
-OASIS-3 access is granted ([`docs/data/access-log.md`](docs/data/access-log.md)).
-The intended study uses a 300-subject sample at 96³ with up to 3 visits per
+The study sampled 300 subjects and used 96³ volumes with up to three visits per
 sequence ([ADR-0010](docs/adr/0010-subsampled-cohort-and-reduced-resolution.md)).
-The label rule, cohort selection, and preprocessing must be resolved before real-data
-training; the existing downloads are not the finalized cohort.
-
-The training and evaluation command-line entry points are not implemented yet.
+Preprocessing yield and exclusions are recorded in the
+[cohort definition](docs/data/cohort-definition.md).
 
 ## The study
 
@@ -38,11 +38,12 @@ change across visits, on OASIS-3.
 
 | Arm | Model | Role |
 |---|---|---|
-| B1 | 3D ResNet, single scan | Transparent baseline |
-| B2 | 3DSC-TF | Recent 3D convolution–Transformer comparison |
-| B3 | LongFormer | Recent longitudinal comparison |
+| B1 | Shared pretrained 3D ViT, single scan | Single-scan control |
 | **PA** | Shared visit encoder + temporal module | Treatment for ablation 1 |
 | **PB** | PA + anatomy-guided auxiliary head | Treatment for ablation 2 |
+
+The B2 3DSC-TF and B3 LongFormer comparisons were cut under schedule pressure and
+were not run; see the [protocol amendment](docs/protocol/README.md).
 
 Two ablations carry the claim: **B1 vs PA** isolates longitudinal information, **PA vs
 PB** isolates the auxiliary objective. Each varies one component with cohort, split,
@@ -70,7 +71,7 @@ offered here is the controlled comparison — see
 ├── AGENTS.md                Instructions for coding agents (CLAUDE.md imports it)
 ├── GLOSSARY.md              Fixed vocabulary — code and docs use these words
 ├── docs/
-│   ├── adr/                 Why it is built this way (8 records)
+│   ├── adr/                 Why it is built this way
 │   ├── data/                Dataset card, access log, cohort definition
 │   ├── protocol/            What will be run, and how it is judged
 │   ├── survey/              Literature and SOTA review
@@ -110,7 +111,8 @@ python -m pytest tests/integration/test_pipeline_smoke.py -q
 
 This CPU smoke test trains and evaluates ResNet and tiny ViT models on temporary
 synthetic data. Its results are not research results and it does not use OASIS scans.
-The configured training CLI is not yet runnable.
+See [experiment records](experiments/README.md) for the real-data sweep and
+report-generation commands.
 
 If a comparison needs more than one override to express, the configs are hiding an
 uncontrolled difference between the arms.
@@ -132,6 +134,7 @@ are designed to be informative when they come back negative.
 
 ## Documents
 
+- [Final report draft](docs/final-report-draft.md)
 - [Experimental protocol](docs/protocol/README.md) — the plan, written before results
 - [Literature and SOTA survey](docs/survey/literature_sota_survey.md)
 - [AI novelty and feasibility audit](docs/audits/ai_novelty_feasibility_audit.md)
