@@ -88,6 +88,17 @@ download. Preprocessing is the dominant one-time CPU cost in the project and the
 is what bounds it. Sample first, then preprocess — the reverse order spends the cost
 this decision exists to avoid.
 
+**Two metadata files added 2026-12-01, for the exclusion bias check only.**
+`OASIS3_MR_json.csv` (per-scan acquisition metadata, including scanner model and field
+strength) and `OASIS3_UDSa1_participant_demo.csv` (per-visit age, from UDS Form A1) were
+retrieved from the team's shared Drive folder (the same `CMPE-258-Project-Data` archive
+the FreeSurfer spreadsheet came from), under its `scans/MRI-json-MRI_json_information/`
+and `scans/UDSa1-Form_A1__Subject_Demographics/` subfolders respectively. Used only to
+check whether the 70 sessions rejected at the `orient` stage (rule 4a,
+[`cohort-definition.md`](cohort-definition.md)) lean toward a particular scanner, age,
+or label — see `docs/failure-analysis.md` §5 and `scripts/bias_check.py`. Not used for
+anything else; neither file is part of the training pipeline's data contract.
+
 ## OASIS-2
 
 | Field | Value |

@@ -1,0 +1,9 @@
+covariate,group,n,value
+impaired_rate,excluded,58,0.3103448275862069
+impaired_rate,rest,843,0.1269276393831554
+mean_age,excluded,69,66.28637681159421
+mean_age,rest,923,70.16338028169014
+median_age,excluded,69,67.8
+median_age,rest,923,70.67
+frac_1_5t,excluded,70,1.0
+frac_1_5t,rest,924,0.01948051948051948
