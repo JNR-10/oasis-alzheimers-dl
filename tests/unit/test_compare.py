@@ -20,6 +20,7 @@ import pytest
 from oasis_dl.cli import compare
 from oasis_dl.evaluation.bootstrap import bootstrap_auc_difference
 from oasis_dl.evaluation.metrics import compute_metrics
+from oasis_dl.evaluation.reporting import collect_runs
 
 LABELS = [0, 0, 1, 1]
 SUBJECTS = ["s1", "s2", "s3", "s4"]
@@ -212,3 +213,71 @@ class TestCompareCommand:
         _write_run(runs, "PA", 1, MODEL_B)
         (runs / "PA" / "seed1" / "artifacts" / "test_predictions.csv").unlink()
         assert compare.main(["--runs", str(runs), "--pairs", "B1:PA"]) == 1
+
+
+class TestSeedsRestriction:
+    """``--seeds`` pairs exactly the seeds asked for (protocol amendment of 2026-12-13):
+    B1 seed 3's predictions were lost, so B1 → B2 is paired on seeds 1 and 2 only."""
+
+    @staticmethod
+    def _b1_without_seed3_predictions(runs: Path) -> None:
+        for seed in (1, 2, 3):
+            _write_run(runs, "B1", seed, MODEL_A)
+            _write_run(runs, "B2", seed, MODEL_B)
+        (runs / "B1" / "seed3" / "artifacts" / "test_predictions.csv").unlink()
+
+    def test_it_pairs_only_the_requested_seeds(self, tmp_path: Path) -> None:
+        runs = tmp_path / "runs"
+        self._b1_without_seed3_predictions(runs)
+        out = tmp_path / "paired"
+        argv = ["--runs", str(runs), "--out", str(out), "--pairs", "B1:B2", "--seeds", "1", "2"]
+        assert compare.main(argv) == 0
+
+        with out.with_suffix(".csv").open(newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        assert [(r["first"], r["second"], r["seed"]) for r in rows] == [
+            ("B1", "B2", "1"),
+            ("B1", "B2", "2"),
+        ]
+        assert "Restricted to seeds 1, 2" in out.with_suffix(".md").read_text(encoding="utf-8")
+
+    def test_without_seeds_a_missing_predictions_file_still_fails(self, tmp_path: Path) -> None:
+        runs = tmp_path / "runs"
+        self._b1_without_seed3_predictions(runs)
+        out = tmp_path / "paired"
+        assert compare.main(["--runs", str(runs), "--out", str(out), "--pairs", "B1:B2"]) == 1
+        assert not out.with_suffix(".md").exists()
+
+    def test_a_requested_seed_with_lost_predictions_still_fails(self, tmp_path: Path) -> None:
+        runs = tmp_path / "runs"
+        self._b1_without_seed3_predictions(runs)
+        argv = ["--runs", str(runs), "--pairs", "B1:B2", "--seeds", "1", "2", "3"]
+        assert compare.main(argv) == 1
+
+    def test_a_requested_seed_an_arm_never_ran_is_an_error(self, tmp_path: Path) -> None:
+        runs = tmp_path / "runs"
+        self._b1_without_seed3_predictions(runs)
+        out = tmp_path / "paired"
+        argv = ["--runs", str(runs), "--out", str(out), "--pairs", "B1:B2", "--seeds", "1", "4"]
+        assert compare.main(argv) == 1
+        assert not out.with_suffix(".md").exists()
+
+    def test_the_error_names_the_arm_and_the_seed(self, tmp_path: Path) -> None:
+        runs = tmp_path / "runs"
+        self._b1_without_seed3_predictions(runs)
+        with pytest.raises(ValueError, match="seed 4 but arm B1"):
+            compare.compare_runs(
+                collect_runs(runs),
+                [("B1", "B2")],
+                n_resamples=10,
+                bootstrap_seed=0,
+                seeds=[4],
+            )
+
+    def test_an_unrestricted_table_says_nothing_about_seeds(self, tmp_path: Path) -> None:
+        runs = tmp_path / "runs"
+        _write_run(runs, "B1", 1, MODEL_A)
+        _write_run(runs, "B2", 1, MODEL_B)
+        out = tmp_path / "paired"
+        compare.main(["--runs", str(runs), "--out", str(out), "--pairs", "B1:B2"])
+        assert "Restricted" not in out.with_suffix(".md").read_text(encoding="utf-8")
