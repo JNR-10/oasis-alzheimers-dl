@@ -1,0 +1,96 @@
+{
+  "arm": "B2",
+  "evaluation_commit": "58e9023bdf8258c277f515627145ad31a61f65dd",
+  "evaluation_dirty": false,
+  "intervals": {
+    "balanced_accuracy": {
+      "level": 0.95,
+      "lower": 0.5605544856326107,
+      "n_resamples": 1000,
+      "point": 0.6475308641975308,
+      "upper": 0.7210952405546306
+    },
+    "macro_f1": {
+      "level": 0.95,
+      "lower": 0.3404681205999388,
+      "n_resamples": 1000,
+      "point": 0.45366953091984785,
+      "upper": 0.551691398390342
+    },
+    "roc_auc": {
+      "level": 0.95,
+      "lower": 0.46604752433124025,
+      "n_resamples": 1000,
+      "point": 0.6139917695473252,
+      "upper": 0.745058971267832
+    },
+    "sensitivity": {
+      "level": 0.95,
+      "lower": 0.7777210884353742,
+      "n_resamples": 1000,
+      "point": 0.9,
+      "upper": 1.0
+    }
+  },
+  "metrics": {
+    "balanced_accuracy": 0.6475308641975308,
+    "false_negatives": 3,
+    "false_positives": 98,
+    "macro_f1": 0.45366953091984785,
+    "n": 192,
+    "n_impaired": 30,
+    "roc_auc": 0.6139917695473252,
+    "sensitivity": 0.9,
+    "specificity": 0.3950617283950617,
+    "threshold": 0.3547268807888031,
+    "true_negatives": 64,
+    "true_positives": 27
+  },
+  "n_subjects": 60,
+  "n_visits": 192,
+  "partition": "test",
+  "per_subject_intervals": {
+    "balanced_accuracy": {
+      "level": 0.95,
+      "lower": 0.5923392612859097,
+      "n_resamples": 1000,
+      "point": 0.7034161490683231,
+      "upper": 0.7959183673469388
+    },
+    "macro_f1": {
+      "level": 0.95,
+      "lower": 0.4423062284129918,
+      "n_resamples": 1000,
+      "point": 0.5737425404944586,
+      "upper": 0.6852465046531114
+    },
+    "roc_auc": {
+      "level": 0.95,
+      "lower": 0.46078296739479746,
+      "n_resamples": 1000,
+      "point": 0.6180124223602484,
+      "upper": 0.7421415343915343
+    },
+    "sensitivity": {
+      "level": 0.95,
+      "lower": 0.7692307692307693,
+      "n_resamples": 1000,
+      "point": 0.9285714285714286,
+      "upper": 1.0
+    }
+  },
+  "per_subject_metrics": {
+    "balanced_accuracy": 0.7034161490683231,
+    "false_negatives": 1,
+    "false_positives": 24,
+    "macro_f1": 0.5737425404944586,
+    "n": 60,
+    "n_impaired": 14,
+    "roc_auc": 0.6180124223602484,
+    "sensitivity": 0.9285714285714286,
+    "specificity": 0.4782608695652174,
+    "threshold": 0.3547268807888031,
+    "true_negatives": 22,
+    "true_positives": 13
+  }
+}

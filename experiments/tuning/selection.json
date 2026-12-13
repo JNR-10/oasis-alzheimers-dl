@@ -31,6 +31,37 @@
       },
       "validation_roc_auc": 0.6587096774193548
     },
+    "B2": {
+      "candidates": [
+        {
+          "label": "learning_rate-3e-05",
+          "overrides": {
+            "training.learning_rate": 3e-05
+          },
+          "validation_roc_auc": 0.7035483870967741
+        },
+        {
+          "label": "learning_rate-0.0001",
+          "overrides": {
+            "training.learning_rate": 0.0001
+          },
+          "validation_roc_auc": 0.7683870967741936
+        },
+        {
+          "label": "learning_rate-0.0003",
+          "overrides": {
+            "training.learning_rate": 0.0003
+          },
+          "validation_roc_auc": 0.6495161290322581
+        }
+      ],
+      "experiment": "sota_3dsctf",
+      "label": "learning_rate-0.0001",
+      "overrides": {
+        "training.learning_rate": 0.0001
+      },
+      "validation_roc_auc": 0.7683870967741936
+    },
     "PA": {
       "candidates": [
         {

@@ -1,0 +1,11 @@
+{
+  "arm": "B2",
+  "base_overrides": [],
+  "completed": true,
+  "experiment": "sota_3dsctf",
+  "overrides": {
+    "training.learning_rate": 0.0001
+  },
+  "seed": 2,
+  "stage": "final"
+}
