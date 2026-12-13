@@ -13,12 +13,13 @@ ROC-AUC was 0.689 for B1, 0.725 for PA, 0.710 for PB and 0.575 for B2. The two p
 longitudinal and anatomy-supervision ablations did not meet the pre-registered criterion
 for detectable improvement beyond run-to-run spread. B2 was added after the original
 arms' test results were known; a supplementary B1-to-B2 paired bootstrap on the two
-recoverable seeds included zero for both comparisons. These small, variable results do
-not establish that either component is ineffective or that B2 is worse. Interpretation
-is limited by the small cohort, nonrandom preprocessing exclusions, pretraining overlap,
-and absence of external validation. The test partition contained 60 subjects and 192
-target visits; bootstrap intervals resampled subjects so a person's visits remained
-together.
+recoverable seeds included zero for both comparisons. Follow-up training-only diagnostics
+found B2 stalled under mixed precision, so its score evaluates this adaptation rather
+than isolating the architecture. These small, variable results do not establish that
+either component is ineffective or that B2 is worse. Interpretation is limited by the
+small cohort, nonrandom preprocessing exclusions, pretraining overlap, and absence of
+external validation. The test partition contained 60 subjects and 192 target visits;
+bootstrap intervals resampled subjects so a person's visits remained together.
 
 ## 1. Introduction
 
@@ -155,6 +156,15 @@ per-seed ROC-AUCs were 0.614, 0.673 and 0.440, a wider spread than B1. The main 
 comparison is descriptive across the three seeds: B2's mean is lower than B1's, with
 substantial seed variability.
 
+Training-only diagnostics help interpret this result. In a 150-epoch mixed-precision
+run on the full training partition, loss changed from 1.224 to 1.221, median weight
+change was 0.09%, and ROC-AUC was 0.38 on a fixed 64-scan training slice. With the
+same settings in fp32 for 40 epochs, loss changed from 1.198 to 0.121, median weight
+change was 4.7%, and training-slice ROC-AUC reached 1.000. These are diagnostics on
+training data only, not validation or test results; the fp32 fit does not establish
+generalization. The evidence indicates that the shared mixed-precision setting stalled
+this B2 implementation. It does not show that 3DSC-TF itself is ineffective.
+
 The two planned core ablations remain **underpowered, with no detectable improvement
 under the pre-registered across-seed criterion**. PA's mean ROC-AUC exceeded B1's, but
 not beyond run-to-run spread. PB's mean ROC-AUC did not exceed PA's by that criterion.
@@ -207,9 +217,13 @@ figures and tables are committed in the repository.
   evaluation.
 - **Post-hoc baseline:** B2 was reinstated after B1, PA and PB test results were known.
   It is a single-scan comparator, trained from scratch with a cohort-adapted
-  reimplementation; it does not test the longitudinal hypothesis. Its published
-  scores are not controlled baselines for this cohort. The paired supplement covers
-  only two seeds because the remaining predictions were not recovered.
+  reimplementation; it does not test the longitudinal hypothesis. Its recorded run
+  stalled under the shared mixed-precision setting, so its test score should not be
+  attributed to the architecture alone. The follow-up diagnostics used training data
+  only and do not establish fp32 generalization. Its published scores are not
+  controlled baselines for this cohort. The paired supplement covers only two seeds
+  because the remaining predictions were not recovered. Do not retrain and read B2's
+  test set again without a new dated protocol decision and team agreement.
 - **Scope cut:** B3 LongFormer remains unimplemented and is not part of these results.
   Its published scores are not controlled baselines for this cohort. See the dated
   [protocol amendments](protocol/README.md).
@@ -219,9 +233,11 @@ figures and tables are committed in the repository.
 The controlled comparisons did not detect a longitudinal or auxiliary-objective
 improvement under the stated criterion. The post-hoc single-scan B2 result had a lower
 mean ROC-AUC and wider seed spread than B1, but the available paired supplement is
-limited to two seeds and does not establish a reliable difference. Larger subject-level
-test cohorts, independent pretraining and external validation would help distinguish
-modest effects from sampling and training variability. Future work could also revisit
+limited to two seeds and does not establish a reliable difference. Training-only
+diagnostics indicate that mixed precision stalled this B2 adaptation; its test result
+does not establish that the architecture is inferior. Larger subject-level test
+cohorts, independent pretraining and external validation would help distinguish modest
+effects from sampling and training variability. Future work could also revisit
 registration-target comparison under the corrected pipeline and investigate the
 nonrandom scanner-related exclusions before generalizing the findings.
 

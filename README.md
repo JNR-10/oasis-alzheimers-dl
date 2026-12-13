@@ -15,7 +15,8 @@ Jainil Narendrakumar Rana · Nirupam Narayana Maladi · Mohit Manoj Barade
 **Report preparation.** Preprocessing and the B1, PA, PB, and B2 real-data runs are
 complete. The two core ablations were underpowered and did not meet the protocol's
 criterion for a detectable improvement. B2 is a post-hoc, single-scan comparator
-against B1, not a longitudinal result. See the [report draft](docs/final-report-draft.md),
+against B1, not a longitudinal result; its recorded run stalled under mixed precision.
+See the [report draft](docs/final-report-draft.md),
 [run records](experiments/final/), and
 [paired differences](experiments/final/paired_differences.md).
 
