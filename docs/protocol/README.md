@@ -154,3 +154,88 @@ real cohort (`configs/sweep.yaml`, `python -m oasis_dl.cli.sweep`):
 
 Three seeds is the least that shows any spread. A gap between arms smaller than that
 spread is reported as "no detectable difference", as *Uncertainty* above says.
+
+### 2026-12-12 — B2 reinstated after the test results; B3 only if time permits
+
+The final report's rubric asks for a recent state-of-the-art baseline, so **B2 (3DSC-TF)
+is reinstated**, reversing part of the 2026-11-29 cut. This is decided **after** B1, PA
+and PB were evaluated on test. B2 is therefore a post-hoc addition: the report says so
+wherever B2 appears and does not present it as planned before results existed.
+
+What B2 can and cannot change:
+
+- **The two core ablations stand as run.** B1, PA and PB are not retrained, retuned or
+  re-evaluated, and the falsification rules above are unchanged. B2 adds a comparison;
+  it does not reopen one.
+- **B2 is compared with B1**, the other single-scan arm, on the same test subjects: the
+  paired subject-level bootstrap and the across-seed spread, with the "no detectable
+  difference" rule from *Uncertainty* above. B2 sees one scan, so it says nothing about
+  ablation 1.
+
+How B2 is built and run:
+
+- **Reimplemented from the paper.** The upstream code has no licence, so none of it is
+  copied. Every adaptation is listed in the report.
+- **Adapted to this cohort's volumes.** 96³ at 2 mm, so patches are 16³ voxels instead
+  of the paper's 32³ at about 1 mm, roughly the same physical size.
+- **Patch selection is fitted on training subjects only.** 3DSC-TF picks its patches
+  with a per-patch test between impaired and cognitively normal scans. That uses labels,
+  so it is fitted once on the training partition and recorded with the run. Validation
+  and test subjects never inform it (ADR-0001).
+- **Same procedure as the other arms** (2026-11-29 amendment): B1's cohort, partitions,
+  preprocessing and target visits; three candidate settings on seed 42, fixed in
+  `configs/sweep.yaml` before B2 trains on the real cohort and chosen by validation
+  ROC-AUC; the chosen setting on seeds 1, 2 and 3; each final run evaluated on test
+  once, after B2's tuning and final runs are done. B2 has no pretrained weights, unlike
+  the BrainIAC encoder the other arms share; that difference comes with the architecture
+  and is reported.
+- **No cognitive scores**, as for every arm (ADR-0002).
+
+**B3 (LongFormer) stays cut** unless B2 is finished with time to spare before the report
+deadline. If B3 is attempted, a further dated amendment first records how it is adapted,
+including how its flow fields are made and that it runs at 96³ rather than as
+published, and the same post-hoc rules apply. Until then the report describes B3 as not
+built.
+
+Published 3DSC-TF and LongFormer numbers remain context only: different data and
+protocols, not comparable.
+
+### 2026-12-13 — B2 compared with B1 by seed spread; paired bootstrap on two seeds
+
+The 2026-12-12 amendment planned to compare B2 with B1 using "the paired subject-level
+bootstrap and the across-seed spread". That paired bootstrap needs every B1 run's
+per-visit test predictions. When the project moved to a new training machine, the
+backup of the old one turned out to be truncated. The only predictions that survive are
+B1's seeds 1 and 2. B1 seed 3's predictions and every PA and PB prediction are gone.
+Making them again would mean evaluating those runs on test a second time, which the
+guardrails forbid (the test partition is read once per arm). This amendment is recorded
+**before B2's test partition is read**, and the comparison it fixes does not depend on
+any B2 result.
+
+**The B2 comparison becomes:**
+
+- **Main: the across-seed spread.** B1 against B2, three seeds each, with the "no
+  detectable difference" rule from *Uncertainty* above. It needs only each run's
+  committed `results.json`, which all of B1's runs still have.
+- **Supplement: the paired subject-level bootstrap from B1 to B2, on seeds 1 and 2
+  only.** It is labelled a supplement wherever it appears, written to its own file
+  (`experiments/final/paired_differences_b1_b2.{md,csv}`, made with
+  `compare --pairs B1:B2 --seeds 1 2`), and reported whatever it shows. Seed 3 is left
+  out because B1's seed-3 predictions are lost. That is not a choice made after seeing
+  any result. The comparison never drops a seed on its own: `--seeds` names the seeds,
+  and a requested seed with no predictions is an error.
+
+**What stands as committed:** the paired differences already committed for B1 → PA and
+PA → PB (`experiments/final/paired_differences.{md,csv}`). They were computed before the
+predictions were lost and are not recomputed.
+
+**Figures:**
+
+- `roc_curves.png` stays as committed, showing B1, PA and PB. It needs every run's
+  predictions, so it is not redrawn. `make figures` skips it with a log line and leaves
+  the committed file untouched. B2 does not appear in it.
+- The ROC-AUC bar chart (`roc_auc_by_arm.png`) and the validation curves
+  (`validation_curves.png`) are drawn from `results.json` and the training histories, so
+  they are redrawn with B2 added.
+- A PDF is now saved beside each redrawn PNG, for documents that need vector figures.
+  `roc_curves.png` stays raster only.

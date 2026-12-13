@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, SupportsFloat, cast
 
 import pandas as pd
 
@@ -267,7 +267,7 @@ def build_visits(
         days = int(record["days_from_entry"])
         scan_path = Path(str(record["scan_path"]))
         raw_label = record.get("label", None)
-        label = None if pd.isna(raw_label) else Label(int(float(raw_label)))
+        label = None if pd.isna(raw_label) else Label(int(float(cast("SupportsFloat", raw_label))))
 
         reason = ""
         if "scan_category" in sessions.columns and str(
@@ -282,7 +282,7 @@ def build_visits(
             # also a context visit.
             raw_gap = record.get("cdr_gap_days", None)
             if label is not None and not pd.isna(raw_gap):
-                if int(float(raw_gap)) > rules.max_assessment_gap_days:
+                if int(float(cast("SupportsFloat", raw_gap))) > rules.max_assessment_gap_days:
                     label = None
             elif label is not None and pd.isna(raw_gap):
                 label = None

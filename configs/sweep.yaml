@@ -6,8 +6,10 @@
 # (docs/protocol/README.md, Guardrails). Edit this file before tuning starts, not after:
 # a grid widened after seeing results is a second search.
 #
-# B2 and B3 are not listed: cut under schedule pressure, as docs/protocol/README.md
-# ("Scope under pressure") allows.
+# B3 is not listed: cut under schedule pressure, as docs/protocol/README.md ("Scope under
+# pressure") allows. B2 was cut too, then reinstated by the protocol amendment of
+# 2026-12-12, after B1, PA and PB were tuned, trained and evaluated. Their records under
+# experiments/ are complete, so tune, final and evaluate skip them and run only B2.
 
 # One seed for tuning, so every candidate is trained identically except for its setting.
 tuning_seed: 42
@@ -35,3 +37,12 @@ arms:
     inherit: PA
     grid:
       training.anatomy_weight: [0.03, 0.1, 0.3]
+
+  # B2 trains from scratch, unlike the arms above. Its grid is centred on the upstream
+  # training script's learning rate, 1e-4 with Adam (3DSC-TF_train.py), which makes it
+  # the same three candidates B1 and PA tried. Fixed here before B2 trains, like every
+  # other grid in this file.
+  - name: B2
+    experiment: sota_3dsctf
+    grid:
+      training.learning_rate: [3.0e-5, 1.0e-4, 3.0e-4]

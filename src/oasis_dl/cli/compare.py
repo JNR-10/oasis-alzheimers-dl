@@ -2,6 +2,7 @@
 
 ``make compare``
 ``python -m oasis_dl.cli.compare --runs experiments/final``
+``python -m oasis_dl.cli.compare --pairs B1:B2 --seeds 1 2 --out experiments/final/paired_differences_b1_b2``
 
 For each pair of arms and each seed both arms ran, the two runs' test predictions are
 matched visit by visit and the ROC-AUC difference is bootstrapped over subjects, both
@@ -136,11 +137,18 @@ def compare_runs(
     *,
     n_resamples: int,
     bootstrap_seed: int,
+    seeds: Sequence[int] | None = None,
 ) -> list[PairedDifference]:
-    """Every pair, on every seed both arms ran.
+    """Every pair, on every seed both arms ran, or on exactly ``seeds`` if given.
+
+    ``seeds`` restricts the pairing explicitly. It never skips a run quietly: every
+    requested seed must exist for both arms, and its predictions must be readable, or
+    the comparison fails. A lost predictions file therefore cannot shrink the table
+    without anyone deciding it should (protocol amendment of 2026-12-13).
 
     Raises:
-        ValueError: If an arm in ``pairs`` has no runs, or two arms share no seed.
+        ValueError: If an arm in ``pairs`` has no runs, two arms share no seed, or a
+            requested seed is missing for either arm.
     """
     by_arm: dict[str, dict[int, RunRecord]] = {}
     for record in records:
@@ -150,9 +158,19 @@ def compare_runs(
         missing = [arm for arm in (first, second) if arm not in by_arm]
         if missing:
             raise ValueError(f"no recorded runs for arm {', '.join(missing)}")
-        seeds = sorted(set(by_arm[first]) & set(by_arm[second]))
-        if not seeds:
-            raise ValueError(f"{first} and {second} share no seed, so nothing can be paired")
+        if seeds is None:
+            paired = sorted(set(by_arm[first]) & set(by_arm[second]))
+            if not paired:
+                raise ValueError(f"{first} and {second} share no seed, so nothing can be paired")
+        else:
+            paired = sorted(set(seeds))
+            for arm in (first, second):
+                absent = [s for s in paired if s not in by_arm[arm]]
+                if absent:
+                    raise ValueError(
+                        f"--seeds asks for seed {', '.join(map(str, absent))} but arm {arm} "
+                        "has no recorded run for it"
+                    )
         differences.extend(
             compare_pair(
                 by_arm[first][s],
@@ -160,13 +178,17 @@ def compare_runs(
                 n_resamples=n_resamples,
                 bootstrap_seed=bootstrap_seed,
             )
-            for s in seeds
+            for s in paired
         )
     return differences
 
 
 def _markdown(
-    differences: Sequence[PairedDifference], *, n_resamples: int, bootstrap_seed: int
+    differences: Sequence[PairedDifference],
+    *,
+    n_resamples: int,
+    bootstrap_seed: int,
+    seeds: Sequence[int] | None = None,
 ) -> str:
     lines = [
         "# Paired ROC-AUC differences on the test partition",
@@ -180,6 +202,13 @@ def _markdown(
         "not the spread between training seeds, so it is a lower bound.",
         "",
     ]
+    if seeds is not None:
+        lines += [
+            f"**Restricted to seed{'s' if len(seeds) > 1 else ''} "
+            f"{', '.join(map(str, sorted(set(seeds))))}** (`--seeds`), not every seed the arms "
+            "ran. See the protocol amendment of 2026-12-13 for why.",
+            "",
+        ]
     if any(d.dirty for d in differences):
         lines += [
             "**At least one run came from a dirty checkout; not reportable (ADR-0008).**",
@@ -213,6 +242,7 @@ def write_comparison(
     *,
     n_resamples: int,
     bootstrap_seed: int,
+    seeds: Sequence[int] | None = None,
 ) -> list[Path]:
     """Write ``<out>.csv`` and ``<out>.md``."""
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -248,7 +278,7 @@ def write_comparison(
             )
     md_path = out.with_suffix(".md")
     md_path.write_text(
-        _markdown(differences, n_resamples=n_resamples, bootstrap_seed=bootstrap_seed),
+        _markdown(differences, n_resamples=n_resamples, bootstrap_seed=bootstrap_seed, seeds=seeds),
         encoding="utf-8",
     )
     return [csv_path, md_path]
@@ -288,6 +318,14 @@ def main(argv: list[str] | None = None) -> int:
         help="FIRST:SECOND arm pairs; the difference is SECOND - FIRST "
         f"(default: {' '.join(DEFAULT_PAIRS)})",
     )
+    parser.add_argument(
+        "--seeds",
+        type=int,
+        nargs="+",
+        default=None,
+        help="pair only these seeds; each must exist for both arms (default: every seed "
+        "both arms ran)",
+    )
     parser.add_argument("--n-resamples", type=int, default=DEFAULT_RESAMPLES)
     parser.add_argument("--bootstrap-seed", type=int, default=0, help="bootstrap seed (default: 0)")
     arguments = parser.parse_args(argv)
@@ -303,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
             arguments.pairs,
             n_resamples=arguments.n_resamples,
             bootstrap_seed=arguments.bootstrap_seed,
+            seeds=arguments.seeds,
         )
     except ValueError as error:
         log.error("%s", error)
@@ -313,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         arguments.out,
         n_resamples=arguments.n_resamples,
         bootstrap_seed=arguments.bootstrap_seed,
+        seeds=arguments.seeds,
     )
     for path in paths:
         log.info("wrote %s", path)

@@ -40,10 +40,7 @@ data/**
 checkpoints/**
 !checkpoints/.gitkeep
 
-results/**
-!results/**/
-!results/**/README.md
-!results/**/.gitkeep
+# results/ is committed by team decision (2026-12-01) -- see results/README.md.
 
 # Hydra / logging / tracking
 outputs/

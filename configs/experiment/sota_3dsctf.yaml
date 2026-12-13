@@ -2,10 +2,16 @@
 # B2 — 3DSC-TF (Qiang et al., ESWA 2025). Recent 3D convolution-Transformer comparison.
 #
 # Single-scan by design, so it compares against B1 rather than against the longitudinal
-# arms. The public implementation targets Python 3.5 / PyTorch 1.10; whether it is
-# adapted or reimplemented is recorded when that is decided (docs/survey/).
+# arms. Reimplemented from the paper: the public code has no licence.
 #
-# Scope: first to be cut under pressure (docs/protocol/README.md).
+# Scope: cut on 2026-11-29, reinstated by the protocol amendment of 2026-12-12 after the
+# other arms' test results were known, so the report presents B2 as a post-hoc addition
+# (docs/protocol/README.md).
+
+defaults:
+  # Without this the root default, shared_encoder, is composed, and B2 would silently
+  # train B1's network under B2's name. build_model refuses that combination.
+  - override /model: sota_3dsctf
 
 experiment:
   name: sota_3dsctf

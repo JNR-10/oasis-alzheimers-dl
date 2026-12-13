@@ -18,6 +18,7 @@ train.
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -29,10 +30,12 @@ from omegaconf import DictConfig, OmegaConf
 from oasis_dl.cli import CONFIG_PATH
 from oasis_dl.cli._common import (
     build_model,
+    fit_b2_patch_selection,
     make_loader,
     partitioned_sequences,
     trains_anatomy,
 )
+from oasis_dl.models.sota_3dsctf import ThreeDSCTF
 from oasis_dl.training.loop import TrainingConfig, pos_weight_from_labels, train
 from oasis_dl.training.losses import CombinedObjective
 from oasis_dl.training.seed import seed_everything
@@ -40,6 +43,9 @@ from oasis_dl.types import Partition
 from oasis_dl.utils.provenance import capture
 
 log = logging.getLogger(__name__)
+
+PATCH_SELECTION_FILENAME = "patch_selection.json"
+"""B2's fitted patch origins, beside history.csv. Coordinates only, so committable."""
 
 
 @hydra.main(version_base=None, config_path=CONFIG_PATH, config_name="config")
@@ -69,6 +75,20 @@ def main(cfg: DictConfig) -> None:
     )
 
     model, collate = build_model(cfg)
+    if isinstance(model, ThreeDSCTF):
+        # Labels choose B2's patches, so they are fitted on training subjects only
+        # (ADR-0001, protocol amendment of 2026-12-12) and carried in best.pt as a buffer:
+        # evaluation restores them and never refits. Coordinates only, no subject IDs.
+        origins = fit_b2_patch_selection(model, grouped[Partition.TRAIN])
+        selection = {
+            "fitted_on": "train partition target visits",
+            "n_sequences": len(grouped[Partition.TRAIN]),
+            "patch_size": model.patch_size,
+            "patch_stride": model.patch_stride,
+            "origins_voxel": origins.tolist(),
+        }
+        (output_dir / PATCH_SELECTION_FILENAME).write_text(json.dumps(selection, indent=2) + "\n")
+        log.info("B2 patch selection fitted on %d training sequences", selection["n_sequences"])
 
     train_loader = make_loader(
         grouped[Partition.TRAIN],
