@@ -12,9 +12,10 @@ Jainil Narendrakumar Rana · Nirupam Narayana Maladi · Mohit Manoj Barade
 
 ## Status
 
-**Report preparation.** Preprocessing and the B1, PA, and PB real-data runs are
-complete. Both core ablations were underpowered and did not meet the protocol's
-criterion for a detectable improvement. See the [report draft](docs/final-report-draft.md),
+**Report preparation.** Preprocessing and the B1, PA, PB, and B2 real-data runs are
+complete. The two core ablations were underpowered and did not meet the protocol's
+criterion for a detectable improvement. B2 is a post-hoc, single-scan comparator
+against B1, not a longitudinal result. See the [report draft](docs/final-report-draft.md),
 [run records](experiments/final/), and
 [paired differences](experiments/final/paired_differences.md).
 
@@ -39,11 +40,12 @@ change across visits, on OASIS-3.
 | Arm | Model | Role |
 |---|---|---|
 | B1 | Shared pretrained 3D ViT, single scan | Single-scan control |
+| B2 | 3DSC-TF reimplementation, trained from scratch | Post-hoc single-scan comparison |
 | **PA** | Shared visit encoder + temporal module | Treatment for ablation 1 |
 | **PB** | PA + anatomy-guided auxiliary head | Treatment for ablation 2 |
 
-The B2 3DSC-TF and B3 LongFormer comparisons were cut under schedule pressure and
-were not run; see the [protocol amendment](docs/protocol/README.md).
+B2 was reinstated after B1, PA and PB had been evaluated on test. B3 LongFormer remains
+cut and was not run; see the [protocol amendments](docs/protocol/README.md).
 
 Two ablations carry the claim: **B1 vs PA** isolates longitudinal information, **PA vs
 PB** isolates the auxiliary objective. Each varies one component with cohort, split,

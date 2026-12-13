@@ -2,19 +2,23 @@
 
 **Draft for team review.** The cohort accounting, run records, and generated comparison
 linked below are the sources of record. Demographic balance by partition and the
-qualitative figures still need to be completed before submission.
+final human review still need to be completed before submission.
 
 ## Abstract
 
-We compared a single-scan model with two longitudinal models on structural MRI from
-OASIS-3. All arms used the same pretrained image encoder, subject-level partitions,
-and preprocessing. The longitudinal treatment added temporal attention; the second
-treatment added anatomy-guided supervision during training. Neither ablation met the
-protocol's criterion for a detectable improvement beyond run-to-run spread. With a
-small held-out cohort and wide uncertainty, these findings do not establish that
-longitudinal information or anatomy supervision is ineffective. The results are
-further limited by nonrandom preprocessing exclusions, overlap between the encoder's
-pretraining corpus and OASIS, and the absence of external validation.
+We compared four models on structural MRI from OASIS-3 using subject-level partitions
+and shared preprocessing. B1, PA and PB used a shared pretrained encoder; B2 was a
+single-scan 3DSC-TF reimplementation trained from scratch. Across three seeds, visit-level
+ROC-AUC was 0.689 for B1, 0.725 for PA, 0.710 for PB and 0.575 for B2. The two planned
+longitudinal and anatomy-supervision ablations did not meet the pre-registered criterion
+for detectable improvement beyond run-to-run spread. B2 was added after the original
+arms' test results were known; a supplementary B1-to-B2 paired bootstrap on the two
+recoverable seeds included zero for both comparisons. These small, variable results do
+not establish that either component is ineffective or that B2 is worse. Interpretation
+is limited by the small cohort, nonrandom preprocessing exclusions, pretraining overlap,
+and absence of external validation. The test partition contained 60 subjects and 192
+target visits; bootstrap intervals resampled subjects so a person's visits remained
+together.
 
 ## 1. Introduction
 
@@ -83,13 +87,23 @@ not evidence of comparative performance under the corrected pipeline. See the
 
 ### Model arms and training
 
-All three arms used a BrainIAC-pretrained 3D ViT-B/16 encoder. B1 read the target
-visit alone. PA used the shared encoder across visits followed by temporal attention
-with elapsed time. PB added an anatomy-prediction auxiliary objective during training;
-its classification inference path did not require anatomy targets. The two
-comparisons are B1 versus PA and PA versus PB. Arms were restricted to the same
+B1, PA and PB used a BrainIAC-pretrained 3D ViT-B/16 encoder. B1 read the target visit
+alone. PA used the shared encoder across visits followed by temporal attention with
+elapsed time. PB added an anatomy-prediction auxiliary objective during training; its
+classification inference path did not require anatomy targets. The two planned
+ablations are B1 versus PA and PA versus PB. These arms were restricted to the same
 longitudinal-eligible cohort to avoid confounding an ablation with a change in cohort.
-See the [protocol](protocol/README.md) and
+
+B2 is a single-scan reimplementation of 3DSC-TF, trained from scratch without
+pretrained weights. The upstream implementation had no licence, so the model was
+reimplemented from the paper rather than copied. B2 was added after B1, PA and PB had
+been evaluated on test and is compared only with B1, not with the longitudinal arms.
+For 96-cubed inputs, it uses 16-cubed patches at stride 8, retains 60 patches, and has
+embedding dimension 96 with four transformer layers and eight heads. Patch selection
+was fitted on training subjects only. B2 used the shared training loop, rather than
+the upstream optimizer and scheduler, and no arm used training augmentation. These
+adaptations and the dated decision are recorded in the
+[protocol](protocol/README.md). See also the
 [encoder decision](adr/0011-pretrained-vit-encoder.md).
 
 Each arm received three candidate settings on one tuning seed; validation ROC-AUC
@@ -108,9 +122,14 @@ visit and per subject. Bootstrap resampling is over subjects, preserving their v
 together. Across-seed minimum and maximum describe training variability and are **not**
 confidence intervals. Per-run subject-bootstrap intervals describe sampling
 uncertainty for an individual model. The generated
-[paired differences table](../experiments/final/paired_differences.md) compares
-same-seed arms using subject-cluster bootstrap intervals; its estimated detectable
-effect accounts for test-sampling variance but not between-seed variation. See the
+[paired differences table](../experiments/final/paired_differences.md) preserves the
+original B1-to-PA and PA-to-PB comparisons using subject-cluster bootstrap intervals;
+its detectable-effect estimates account for test-sampling variance but not
+between-seed variation. B2's main comparison uses across-seed spread. Because only B1
+seeds 1 and 2 test predictions were recovered, its supplementary
+[paired bootstrap](../experiments/final/paired_differences_b1_b2.md) covers those
+seeds only. Missing predictions were not recreated or re-evaluated. This analysis was
+fixed by the 2026-12-13 protocol amendment before B2's test results were read. See the
 [evaluation specification](protocol/evaluation.md) and
 [failure analysis](failure-analysis.md).
 
@@ -121,9 +140,24 @@ is its cause.
 
 ## 4. Results
 
-Both core ablations were **underpowered, with no detectable improvement under the
-pre-registered across-seed criterion**. PA's mean ROC-AUC exceeded B1's, but not
-beyond run-to-run spread. PB's mean ROC-AUC did not exceed PA's by that criterion.
+The three-seed mean visit-level ROC-AUC and across-seed ranges are:
+
+| Arm | Role | Mean ROC-AUC [min, max across seeds] |
+|---|---|---:|
+| B1 | Pretrained single-scan control | 0.689 [0.657, 0.722] |
+| PA | Longitudinal attention | 0.725 [0.699, 0.754] |
+| PB | PA with anatomy auxiliary objective | 0.710 [0.691, 0.743] |
+| B2 | Single-scan 3DSC-TF, trained from scratch | 0.575 [0.440, 0.673] |
+
+Ranges are training-seed minima and maxima, **not confidence intervals**; the generated
+[results table](../results/tables/results.md) contains the recorded values. B2's
+per-seed ROC-AUCs were 0.614, 0.673 and 0.440, a wider spread than B1. The main B2
+comparison is descriptive across the three seeds: B2's mean is lower than B1's, with
+substantial seed variability.
+
+The two planned core ablations remain **underpowered, with no detectable improvement
+under the pre-registered across-seed criterion**. PA's mean ROC-AUC exceeded B1's, but
+not beyond run-to-run spread. PB's mean ROC-AUC did not exceed PA's by that criterion.
 These results do not prove that either component lacks benefit.
 
 The [generated paired table](../experiments/final/paired_differences.md) reports
@@ -136,17 +170,19 @@ This individual interval does not supersede the across-seed decision rule. No
 minimum clinically meaningful effect was fixed in advance, so the intervals should
 be presented rather than interpreted against a threshold chosen after seeing them.
 
+The supplementary paired bootstrap on B1 seeds 1 and 2 gives B1-to-B2 differences of
+-0.043 (95% interval [-0.273, +0.160]) and -0.049 ([-0.210, +0.095]). Both intervals
+include zero. This two-seed supplement does not replace the three-seed main comparison,
+and its detectable-effect estimates omit between-seed variability.
+
 The [recorded final runs](../experiments/final/) contain per-run metrics and
 bootstrap intervals at visit and subject level. Run `make report` to regenerate the
-aggregate table from those records. The across-seed range in that table is not a
-bootstrap interval. Run `make figures` only where the private prediction artifacts
-are available; [PR #49](https://github.com/JNR-10/oasis-alzheimers-dl/pull/49)
-proposes committing aggregate figures and tables and is not yet merged.
-
-**Figure placeholders for review:** aggregate ROC-AUC and validation curves; a
-registration before/after example and correctly/incorrectly classified examples if
-approved images can be shared. Qualitative examples must not expose identifiers or
-restricted image data.
+aggregate table from those records. The vector
+[ROC-AUC figure](../results/figures/roc_auc_by_arm.pdf) and
+[validation curves](../results/figures/validation_curves.pdf) include B2. The
+[ROC-curve figure](../results/figures/roc_curves.png) remains raster and shows B1, PA
+and PB only because the other prediction artifacts were unavailable. These generated
+figures and tables are committed in the repository.
 
 ## 5. Limitations
 
@@ -158,9 +194,10 @@ restricted image data.
   strength, as well as descriptive age and label differences. Repeated sessions are
   not independent; these descriptive comparisons do not establish causes.
 - **Pretraining overlap:** BrainIAC's pretraining corpus includes OASIS datasets.
-  Shared initialization does not establish that overlap affects every arm equally.
-  Absolute scores and arm differences should be interpreted with this limitation,
-  not as independent external-test performance.
+  Shared initialization does not establish that overlap affects the pretrained arms
+  equally. Scores and comparisons involving B1, PA and PB should be interpreted with
+  this limitation, not as independent external-test performance. B2 was trained from
+  scratch.
 - **Tuning:** one tuning seed and a small grid limit confidence in the chosen
   hyperparameters; B1 and PB selected values at the edge of their grids. The grids
   were not expanded after observing test results.
@@ -168,18 +205,25 @@ restricted image data.
   cognitive scores from inference does not remove that dependence. This is a
   single-dataset study without external validation and is not a clinical diagnostic
   evaluation.
-- **Scope cuts:** the planned B2 3DSC-TF and B3 LongFormer comparisons were not built
-  or trained for these results. Their published scores are not controlled baselines
-  for this cohort. See the dated [protocol amendment](protocol/README.md).
+- **Post-hoc baseline:** B2 was reinstated after B1, PA and PB test results were known.
+  It is a single-scan comparator, trained from scratch with a cohort-adapted
+  reimplementation; it does not test the longitudinal hypothesis. Its published
+  scores are not controlled baselines for this cohort. The paired supplement covers
+  only two seeds because the remaining predictions were not recovered.
+- **Scope cut:** B3 LongFormer remains unimplemented and is not part of these results.
+  Its published scores are not controlled baselines for this cohort. See the dated
+  [protocol amendments](protocol/README.md).
 
 ## 6. Conclusion and future work
 
 The controlled comparisons did not detect a longitudinal or auxiliary-objective
-improvement under the stated criterion. Larger subject-level test cohorts, independent
-pretraining and external validation would help distinguish modest effects from
-sampling and training variability. Future work could also revisit registration-target
-comparison under the corrected pipeline and investigate the nonrandom scanner-related
-exclusions before generalizing the findings.
+improvement under the stated criterion. The post-hoc single-scan B2 result had a lower
+mean ROC-AUC and wider seed spread than B1, but the available paired supplement is
+limited to two seeds and does not establish a reliable difference. Larger subject-level
+test cohorts, independent pretraining and external validation would help distinguish
+modest effects from sampling and training variability. Future work could also revisit
+registration-target comparison under the corrected pipeline and investigate the
+nonrandom scanner-related exclusions before generalizing the findings.
 
 ## Sources and reproducibility
 
@@ -190,6 +234,9 @@ exclusions before generalizing the findings.
   [failure analysis](failure-analysis.md).
 - [Final run records](../experiments/final/);
   [generated paired differences](../experiments/final/paired_differences.md);
+  [supplementary B1-to-B2 comparison](../experiments/final/paired_differences_b1_b2.md);
   [tuning selection](../experiments/tuning/selection.json).
+- [Generated results tables](../results/tables/results.md) and
+  [vector figures](../results/figures/).
 - [BrainIAC encoder decision and sources](adr/0011-pretrained-vit-encoder.md);
   [literature survey](survey/literature_sota_survey.md).
