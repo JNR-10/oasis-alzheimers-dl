@@ -14,6 +14,14 @@ Writes three PNGs:
 - ``roc_curves.png``: test ROC curves per visit, one panel per arm, one line per seed.
 - ``validation_curves.png``: validation ROC-AUC by epoch, one panel per arm.
 
+Each is also saved as a PDF beside the PNG, for documents that need vector figures.
+
+``roc_curves.png`` needs every run's test predictions. If any run lacks them, that
+figure is skipped with a log line and an existing ``roc_curves.png`` is left exactly as
+it was, never redrawn from a subset (protocol amendment of 2026-12-13): the predictions
+for B1 seed 3, PA and PB were lost with the training machine, and re-creating them would
+read test again.
+
 The images hold no subject identifiers, so they can go on slides. If any run came from
 a dirty checkout, every figure says so in its title (ADR-0008).
 """
@@ -85,6 +93,13 @@ def _read_history(run_dir: Path) -> tuple[list[float], list[float]]:
     return [float(row["epoch"]) for row in rows], [float(row["val_roc_auc"]) for row in rows]
 
 
+def _save(figure: Any, path: Path) -> Path:
+    """Write ``path`` (PNG) and a vector PDF beside it; return the PNG path."""
+    figure.savefig(path, dpi=200, facecolor=SURFACE)
+    figure.savefig(path.with_suffix(".pdf"), facecolor=SURFACE)
+    return path
+
+
 def _style(axis: Any) -> None:
     axis.set_facecolor(SURFACE)
     axis.grid(True, color=GRID, linewidth=0.8)
@@ -132,8 +147,7 @@ def _auc_by_arm(grouped: dict[str, list[RunRecord]], dirty: bool, out: Path) -> 
     axes[0].set_ylabel("Test ROC-AUC (dots: seeds, bar: mean)", color=TEXT)
     _title(figure, "Test ROC-AUC by arm (dashed line: chance)", dirty)
     figure.tight_layout()
-    path = out / "roc_auc_by_arm.png"
-    figure.savefig(path, dpi=200, facecolor=SURFACE)
+    path = _save(figure, out / "roc_auc_by_arm.png")
     plt.close(figure)
     return path
 
@@ -165,8 +179,7 @@ def _roc_curves(grouped: dict[str, list[RunRecord]], dirty: bool, out: Path) -> 
     axes[0][0].set_ylabel("True positive rate", color=TEXT)
     _title(figure, "Test ROC curves per visit, one line per seed (dashed line: chance)", dirty)
     figure.tight_layout()
-    path = out / "roc_curves.png"
-    figure.savefig(path, dpi=200, facecolor=SURFACE)
+    path = _save(figure, out / "roc_curves.png")
     plt.close(figure)
     return path
 
@@ -189,14 +202,16 @@ def _validation_curves(grouped: dict[str, list[RunRecord]], dirty: bool, out: Pa
     axes[0][0].set_ylabel("Validation ROC-AUC", color=TEXT)
     _title(figure, "Validation ROC-AUC during training, one line per seed", dirty)
     figure.tight_layout()
-    path = out / "validation_curves.png"
-    figure.savefig(path, dpi=200, facecolor=SURFACE)
+    path = _save(figure, out / "validation_curves.png")
     plt.close(figure)
     return path
 
 
 def draw_figures(runs: Path, out: Path) -> list[Path]:
-    """Draw every figure from the evaluated runs under ``runs``.
+    """Draw every figure from the evaluated runs under ``runs``; return the PNGs written.
+
+    ``roc_curves.png`` is drawn only when every run has its test predictions; otherwise
+    it is skipped and not returned, and any existing copy is left untouched.
 
     Raises:
         ValueError: If there are no evaluated runs, or arms were evaluated on different
@@ -212,11 +227,26 @@ def draw_figures(runs: Path, out: Path) -> list[Path]:
     dirty = bool(table["dirty"].any())
     grouped = _by_arm(records)
     out.mkdir(parents=True, exist_ok=True)
-    return [
-        _auc_by_arm(grouped, dirty, out),
-        _roc_curves(grouped, dirty, out),
-        _validation_curves(grouped, dirty, out),
+    written = [_auc_by_arm(grouped, dirty, out)]
+    without = [
+        r for r in records if not (r.run_dir / ARTIFACTS_DIRNAME / PREDICTIONS_FILENAME).exists()
     ]
+    if without:
+        names = ", ".join(
+            f"{r.arm} seed{r.seed}"
+            for r in sorted(without, key=lambda r: (_arm_key(r.arm), r.seed))
+        )
+        log.info(
+            "skipping roc_curves.png: %d of %d runs have no test predictions (%s); "
+            "any existing roc_curves.png is left as it is",
+            len(without),
+            len(records),
+            names,
+        )
+    else:
+        written.append(_roc_curves(grouped, dirty, out))
+    written.append(_validation_curves(grouped, dirty, out))
+    return written
 
 
 def main(argv: list[str] | None = None) -> int:

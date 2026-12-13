@@ -199,3 +199,43 @@ built.
 
 Published 3DSC-TF and LongFormer numbers remain context only: different data and
 protocols, not comparable.
+
+### 2026-12-13 — B2 compared with B1 by seed spread; paired bootstrap on two seeds
+
+The 2026-12-12 amendment planned to compare B2 with B1 using "the paired subject-level
+bootstrap and the across-seed spread". That paired bootstrap needs every B1 run's
+per-visit test predictions. When the project moved to a new training machine, the
+backup of the old one turned out to be truncated. The only predictions that survive are
+B1's seeds 1 and 2. B1 seed 3's predictions and every PA and PB prediction are gone.
+Making them again would mean evaluating those runs on test a second time, which the
+guardrails forbid (the test partition is read once per arm). This amendment is recorded
+**before B2's test partition is read**, and the comparison it fixes does not depend on
+any B2 result.
+
+**The B2 comparison becomes:**
+
+- **Main: the across-seed spread.** B1 against B2, three seeds each, with the "no
+  detectable difference" rule from *Uncertainty* above. It needs only each run's
+  committed `results.json`, which all of B1's runs still have.
+- **Supplement: the paired subject-level bootstrap from B1 to B2, on seeds 1 and 2
+  only.** It is labelled a supplement wherever it appears, written to its own file
+  (`experiments/final/paired_differences_b1_b2.{md,csv}`, made with
+  `compare --pairs B1:B2 --seeds 1 2`), and reported whatever it shows. Seed 3 is left
+  out because B1's seed-3 predictions are lost. That is not a choice made after seeing
+  any result. The comparison never drops a seed on its own: `--seeds` names the seeds,
+  and a requested seed with no predictions is an error.
+
+**What stands as committed:** the paired differences already committed for B1 → PA and
+PA → PB (`experiments/final/paired_differences.{md,csv}`). They were computed before the
+predictions were lost and are not recomputed.
+
+**Figures:**
+
+- `roc_curves.png` stays as committed, showing B1, PA and PB. It needs every run's
+  predictions, so it is not redrawn. `make figures` skips it with a log line and leaves
+  the committed file untouched. B2 does not appear in it.
+- The ROC-AUC bar chart (`roc_auc_by_arm.png`) and the validation curves
+  (`validation_curves.png`) are drawn from `results.json` and the training histories, so
+  they are redrawn with B2 added.
+- A PDF is now saved beside each redrawn PNG, for documents that need vector figures.
+  `roc_curves.png` stays raster only.
