@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
+import torch
 from omegaconf import DictConfig
 from torch.utils.data import DataLoader
 
@@ -24,14 +25,17 @@ from oasis_dl.data.visits import visits_from_manifest
 from oasis_dl.models.arms import LongitudinalModel, SingleScanModel
 from oasis_dl.models.encoder import VisitEncoder
 from oasis_dl.models.heads import AnatomyHead, ClassificationHead
+from oasis_dl.models.sota_3dsctf import ThreeDSCTF, fit_patch_selection
 from oasis_dl.models.temporal import TemporalAttention
 from oasis_dl.training.seed import seed_worker
 from oasis_dl.types import Partition, SubjectId, Visit, VisitSequence
 
 __all__ = [
     "ARM_MODELS",
+    "build_b2",
     "build_model",
     "check_arm_model",
+    "fit_b2_patch_selection",
     "make_loader",
     "partition_assignment",
     "partitioned_sequences",
@@ -155,7 +159,42 @@ def check_arm_model(cfg: DictConfig) -> None:
         raise ValueError(f"arm {arm} needs model {expected!r}, but the config composes {model!r}")
 
 
-def build_model(cfg: DictConfig) -> tuple[LongitudinalModel | SingleScanModel, object]:
+def build_b2(cfg: DictConfig) -> ThreeDSCTF:
+    """B2 from ``cfg.model``, unfitted: :func:`fit_b2_patch_selection` or a checkpoint
+    supplies its patch selection."""
+    m = cfg.model
+    shape = m.volume_shape
+    return ThreeDSCTF(
+        volume_shape=(int(shape[0]), int(shape[1]), int(shape[2])),
+        patch_size=int(m.patch_size),
+        patch_stride=int(m.patch_stride),
+        n_patches=int(m.n_patches),
+        embedding_dim=int(m.embedding_dim),
+        n_transformer_layers=int(m.n_transformer_layers),
+        n_heads=int(m.n_heads),
+        mlp_ratio=float(m.mlp_ratio),
+    )
+
+
+def fit_b2_patch_selection(model: ThreeDSCTF, train_sequences: list[VisitSequence]) -> torch.Tensor:
+    """Fit B2's patch selection on ``train_sequences`` and install it in ``model``.
+
+    The caller passes the training partition and nothing else (ADR-0001, protocol
+    amendment of 2026-12-12). Returns the installed ``(n_patches, 3)`` voxel origins.
+    """
+    origins = fit_patch_selection(
+        train_sequences,
+        patch_size=model.patch_size,
+        stride=model.patch_stride,
+        n_patches=model.n_patches,
+    )
+    model.set_patch_origins(origins)
+    return origins
+
+
+def build_model(
+    cfg: DictConfig,
+) -> tuple[LongitudinalModel | SingleScanModel | ThreeDSCTF, object]:
     """The arm named by ``cfg.experiment.arm``, and the collate function it reads with.
 
     Built from ``cfg.model`` and the ``cfg.encoder`` it interpolates, never from a
@@ -163,14 +202,10 @@ def build_model(cfg: DictConfig) -> tuple[LongitudinalModel | SingleScanModel, o
 
     Raises:
         ValueError: If the config's model is not the arm's (:func:`check_arm_model`).
-        NotImplementedError: For B2, until its network is implemented (#22).
     """
     check_arm_model(cfg)
     if str(cfg.model.name) == "sota_3dsctf":
-        raise NotImplementedError(
-            "B2 (3DSC-TF) is not implemented yet (#22, protocol amendment of 2026-12-12). "
-            "Build it here from cfg.model, as the other arms are built below."
-        )
+        return build_b2(cfg), COLLATE[str(cfg.training.collate)]
 
     encoder_cfg = cfg.model.encoder
     shape = encoder_cfg.volume_shape
