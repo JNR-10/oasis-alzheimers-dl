@@ -28,6 +28,11 @@ embedding_dim: 96
 # The transformer after the per-patch CNNs, as read from the upstream model (#22).
 n_transformer_layers: 4
 
+# Upstream VisionTransformer defaults (num_heads=8, mlp_ratio=2.0), not overridden by its
+# training script.
+n_heads: 8
+mlp_ratio: 2.0
+
 # Not part of B2. Present so code that asks whether an arm has them gets an answer.
 temporal: null
 anatomy_head: null

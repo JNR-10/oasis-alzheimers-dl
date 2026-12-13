@@ -6,6 +6,8 @@ from hydra import compose, initialize_config_dir
 from omegaconf import DictConfig
 
 from oasis_dl.cli._common import build_model, check_arm_model, partition_assignment
+from oasis_dl.data.dataset import single_scan_collate
+from oasis_dl.models.sota_3dsctf import ThreeDSCTF
 from oasis_dl.types import Partition, SubjectId
 
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "configs"
@@ -105,9 +107,13 @@ class TestArmModelGuard:
         assert cfg.model.name == "sota_3dsctf"
         check_arm_model(cfg)
 
-    def test_b2_is_refused_until_its_network_exists(self) -> None:
-        with pytest.raises(NotImplementedError, match="B2"):
-            build_model(_compose("sota_3dsctf"))
+    def test_b2_builds_its_own_network_unfitted(self) -> None:
+        model, collate = build_model(_compose("sota_3dsctf"))
+        assert isinstance(model, ThreeDSCTF)
+        assert collate is single_scan_collate
+        # Patch selection is fitted on the training partition by cli.train, or restored
+        # from a checkpoint by cli.evaluate; build_model never fits it.
+        assert not model.is_fitted
 
     def test_an_arm_with_no_model_yet_is_refused(self) -> None:
         # B3's experiment still composes the root default, shared_encoder.

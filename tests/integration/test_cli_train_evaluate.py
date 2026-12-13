@@ -174,6 +174,62 @@ class TestTrainAndEvaluateThroughTheCli:
         assert again.returncode != 0
         assert "already exists" in again.stderr
 
+    def test_arm_b2_fits_its_patches_on_train_and_evaluate_restores_them(
+        self, tmp_path: Path
+    ) -> None:
+        """B2's patch selection reads labels, so cli.train fits it on the training
+        partition and records it; cli.evaluate must restore it from best.pt, since a
+        refit would need labels it is not allowed to read before scoring."""
+        manifest_path = tmp_path / "manifest.csv"
+        _write_synthetic_manifest(manifest_path, tmp_path / "cohort")
+        run_dir = tmp_path / "experiments" / "sota_3dsctf" / "run1"
+        shared = [
+            "experiment=sota_3dsctf",
+            f"data.manifest_path={manifest_path}",
+            f"data.volume_shape=[{SHAPE[0]},{SHAPE[1]},{SHAPE[2]}]",
+            "data.max_sequence_length=2",
+            "model.patch_size=4",
+            "model.patch_stride=2",
+            "model.n_patches=4",
+            "model.embedding_dim=8",
+            "model.n_heads=2",
+            "model.n_transformer_layers=1",
+            "training.batch_size=2",
+        ]
+        train_result = _run_module(
+            "oasis_dl.cli.train",
+            *shared,
+            "training.max_epochs=2",
+            "training.accumulate_grad_batches=1",
+            "training.mixed_precision=false",
+            "training.num_workers=0",
+            f"hydra.run.dir={run_dir}",
+        )
+        assert train_result.returncode == 0, train_result.stderr
+
+        selection = json.loads((run_dir / "patch_selection.json").read_text())
+        assert selection["fitted_on"] == "train partition target visits"
+        assert len(selection["origins_voxel"]) == 4
+        manifest = pd.read_csv(manifest_path)
+        train_targets = manifest[(manifest["partition"] == "train") & manifest["is_target_visit"]]
+        assert selection["n_sequences"] == len(train_targets)
+        # Coordinates only: nothing in the record names a subject or session.
+        recorded = json.dumps(selection)
+        identifiers = set(manifest["subject_id"]) | set(manifest["session_id"])
+        assert not any(identifier in recorded for identifier in identifiers)
+
+        eval_result = _run_module(
+            "oasis_dl.cli.evaluate",
+            *shared,
+            f"evaluation.checkpoint_path={run_dir / 'best.pt'}",
+            "evaluation.n_resamples=20",
+            f"hydra.run.dir={tmp_path / 'eval1'}",
+        )
+        assert eval_result.returncode == 0, eval_result.stderr
+        results = json.loads((run_dir / "results.json").read_text())
+        assert results["arm"] == "B2"
+        assert "roc_auc" in results["metrics"]
+
     def test_arm_pb_trains_through_the_cli_with_its_anatomy_targets(self, tmp_path: Path) -> None:
         manifest_path = tmp_path / "manifest.csv"
         sidecar = tmp_path / "anatomy_targets_train.json"
