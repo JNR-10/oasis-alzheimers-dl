@@ -156,14 +156,16 @@ per-seed ROC-AUCs were 0.614, 0.673 and 0.440, a wider spread than B1. The main 
 comparison is descriptive across the three seeds: B2's mean is lower than B1's, with
 substantial seed variability.
 
-Training-only diagnostics help interpret this result. In a 150-epoch mixed-precision
-run on the full training partition, loss changed from 1.224 to 1.221, median weight
-change was 0.09%, and ROC-AUC was 0.38 on a fixed 64-scan training slice. With the
-same settings in fp32 for 40 epochs, loss changed from 1.198 to 0.121, median weight
-change was 4.7%, and training-slice ROC-AUC reached 1.000. These are diagnostics on
-training data only, not validation or test results; the fp32 fit does not establish
-generalization. The evidence indicates that the shared mixed-precision setting stalled
-this B2 implementation. It does not show that 3DSC-TF itself is ineffective.
+Training-only diagnostics help interpret this result ([collaborator's diagnostic
+summary](https://github.com/JNR-10/oasis-alzheimers-dl/pull/58#issuecomment-7667782243)).
+In a 150-epoch mixed-precision run on the full training partition, loss changed from
+1.224 to 1.221, median weight change was 0.09%, and ROC-AUC was 0.38 on a fixed
+64-scan training slice. With the same settings in fp32 for 40 epochs, loss changed
+from 1.198 to 0.121, median weight change was 4.7%, and training-slice ROC-AUC
+reached 1.000. These are diagnostics on training data only, not validation or test
+results; the fp32 fit does not establish generalization. The evidence indicates that
+the shared mixed-precision setting stalled this B2 implementation. It does not show
+that 3DSC-TF itself is ineffective.
 
 The two planned core ablations remain **underpowered, with no detectable improvement
 under the pre-registered across-seed criterion**. PA's mean ROC-AUC exceeded B1's, but
