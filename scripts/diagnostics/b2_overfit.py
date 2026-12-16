@@ -16,7 +16,8 @@ generalisation:
   64-sequence slice of it.
 
 Writes ``history.csv`` and ``summary.json`` to ``--out``, which must lie outside the
-repository; the checkpoint is deleted at the end. ``summary.json`` records the optimizer
+repository; both checkpoints (``best.pt`` and ``artifacts/last.pt``) are deleted at the
+end. ``summary.json`` records the optimizer
 steps that actually ran (``GradScaler`` skips a step whose gradients are not finite),
 the first, last and lowest training loss, and the median relative change of a weight.
 
@@ -175,7 +176,9 @@ def main(argv: list[str] | None = None) -> int:
         "median_relative_weight_change": moved[len(moved) // 2],
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    # Both checkpoints are OASIS-derived weights and nothing here needs them.
     (out / "best.pt").unlink(missing_ok=True)
+    (out / "artifacts" / "last.pt").unlink(missing_ok=True)
     print(json.dumps(summary, indent=2))
     return 0
 

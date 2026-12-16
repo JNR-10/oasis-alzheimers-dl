@@ -11,6 +11,12 @@ gradients, and the largest gradient arriving at each layer of the per-patch CNNs
 (``grad_output``), which is where the growth through the stem shows. In-place ReLUs
 are switched to out-of-place so backward hooks can be attached; that changes no value.
 
+The loss here is unweighted (``pos_weight=None``), whereas the recorded runs weighted
+the impaired class by the training partition's normal-to-impaired ratio (about 7.35 on
+target visits). That weight only multiplies the impaired-class terms, so it can enlarge
+gradients by up to that factor but never shrink them: in the recorded setting the
+overflow against fp16's maximum of 65,504 can only be worse than shown here.
+
 Needs CUDA and ``OASIS_ROOT``. ``--no-deterministic`` turns off cuDNN's deterministic
 mode, to check that the result does not depend on it.
 
