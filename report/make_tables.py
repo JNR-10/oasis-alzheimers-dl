@@ -339,7 +339,7 @@ def main() -> None:
     paired += ["\\bottomrule", "\\end{tabular}"]
     (OUT / "paired.tex").write_text("\n".join(paired) + "\n", encoding="utf-8")
 
-    for first, second in {(r["first"], r["second"]) for r in pairs}:
+    for first, second in dict.fromkeys((r["first"], r["second"]) for r in pairs):
         rows = [r for r in pairs if (r["first"], r["second"]) == (first, second)]
         diffs = [float(r["difference"]) for r in rows]
         dets = [float(r["detectable"]) for r in rows]
