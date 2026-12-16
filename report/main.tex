@@ -546,8 +546,10 @@ stopped 15 epochs after the best validation score.}
 
 B2's training loss barely moved in the recorded runs, so we ran diagnostics on training
 data only after its test results were recorded. No validation or test data were read
-and no recorded number changed.\footnote{Diagnostic runs are summarised in the project
-tracker:
+and no recorded number changed.\footnote{The diagnostics are
+\texttt{scripts/diagnostics/b2\_overfit.py} and
+\texttt{scripts/diagnostics/b2\_amp\_gradients.py} in the repository; their runs are
+summarised at
 \url{https://github.com/JNR-10/oasis-alzheimers-dl/pull/58\#issuecomment-7667782243}.}
 With the recorded settings on the full training partition, 150 epochs of mixed-precision
 training moved the loss only from 1.224 to 1.221, and the median relative change of a
