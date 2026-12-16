@@ -1,0 +1,59 @@
+\section{Data and Cohort}
+
+We used T1-weighted structural MRI from OASIS-3, a longitudinal imaging and
+clinical dataset~\cite{oasis3}. The available metadata contained 4,116 T1-weighted
+scan entries across 2,832 sessions. For sessions with multiple T1-weighted scans,
+the cohort builder selected the lowest run number, breaking ties by filename.
+The original download contained 1,435 scans from a supplied list of 960 sessions;
+the selection method for that list is unknown. That download was not the final
+study sample. No PET or CT imaging volumes were used.
+
+For each MRI session, the nearest Clinical Dementia Rating (CDR) assessment within
+180 days supplied the label: a global CDR score greater than zero indicated
+impairment, and a score of zero indicated cognitively normal. Sessions without an
+assessment in the window were not labeled targets, but could contribute earlier
+context to a later target visit. CDR is itself based on cognitive assessment;
+excluding cognitive scores from model inputs therefore does not make the label
+independent of cognitive assessment.
+
+The sampling pool contained 600 subjects with at least two labeled T1-weighted
+visits. To fit the compute budget, 300 subjects were sampled once, stratified by
+label, using seed 20261122. Subject-level train, validation, and test partitions
+were then drawn with seed 42 in a 60/20/20 ratio, before preprocessing. The
+preprocessing-independent sample comprised 180, 60, and 60 subjects, respectively.
+These counts describe the selected sample, not the full OASIS-3 population.
+
+The final preprocessing run succeeded for 924 of the 994 sampled sessions and
+excluded 70 at the orientation stage; none were skipped for missing raw scans.
+These session counts include labeled and context visits. Seven sampled subjects
+lost all eligible target visits. The held-out evaluation used 60 subjects and
+192 target visits.
+
+\section{Preprocessing and Quality Control}
+
+The same preprocessing pipeline was applied across model arms. Scans were
+standardized in orientation, corrected for intensity inhomogeneity with N4,
+rigidly registered as full-head images to the BrainIAC template using a
+within-subject reference, brain-extracted with HD-BET, resized to
+$96 \times 96 \times 96$, and intensity-normalized. Each subject's first
+successfully preprocessed visit served as the reference; later visits were
+aligned to it and carried to the template through a composite transform.
+Registration preceded brain extraction because the template contains
+extracranial tissue. The resize produced anisotropic effective spacing, not
+isotropic 2\,mm voxels.
+
+Visual quality control of an earlier preprocessing pass revealed incorrect
+registration despite successful stage status. The initialization and optimizer
+scaling were corrected before the final run. Automated outline comparison was
+used for triage but could miss misalignment when many outputs were affected.
+The comparison used to choose the registration target was performed with the old
+registration code and was not repeated after the fix; it is not evidence of
+relative performance under the corrected pipeline.
+
+Of the 70 orientation-stage exclusions, 69 lacked an orientation in their
+headers and one had voxel spacing coarser than the allowed limit. The exclusions
+were not representative of the retained sessions: all 70 excluded sessions
+were recorded on 1.5\,T scanners, compared with 18 of 924 retained sessions.
+This is a descriptive session-level comparison, not a causal explanation.
+Partition- and label-specific age, sex, scanner, and education balance remains
+to be completed.
