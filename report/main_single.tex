@@ -912,12 +912,13 @@ tracker:
 With the recorded settings on the full training partition, 150 epochs of mixed-precision
 training moved the loss only from 1.224 to 1.221, and the median relative change of a
 weight was 0.09\%. The same configuration in fp32 lowered the loss from 1.198 to 0.121
-within 40 epochs, moved the median weight by 4.7\%, and fitted a fixed 64-scan training
-slice perfectly. Backpropagating one batch in fp32 showed the gradient growing by a
+within 40 epochs, moved the median weight by 4.7\%, and ranked a fixed 64-scan
+training slice perfectly (ROC-AUC 1.000). Backpropagating one batch in fp32 showed the gradient growing by a
 factor of four to five per layer through the per-patch CNN stem, reaching about $10^{7}$
 at the first convolution of the second stage, far above the fp16 maximum of 65{,}504.
-Keeping those gradients finite forces the loss scale down to where the Transformer and
-head gradients round to zero. A plausible source is batch normalisation inside each
+Keeping them finite requires a loss scale well below 1. We infer, but did not observe
+directly, that at such a scale the much smaller Transformer and head gradients fall below
+the smallest value fp16 can represent, which would explain the stall. A plausible source is batch normalisation inside each
 per-patch CNN acting on nearly constant background patches. The recorded B2 result
 therefore describes this adaptation under the shared mixed-precision setting and says
 little about 3DSC-TF itself. Retraining in fp32 and evaluating on test again would break
