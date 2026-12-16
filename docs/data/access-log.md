@@ -116,6 +116,12 @@ check whether the 70 sessions rejected at the `orient` stage (rule 4a,
 or label — see `docs/failure-analysis.md` §5 and `scripts/bias_check.py`. Not used for
 anything else; neither file is part of the training pipeline's data contract.
 
+**Second use, added 2026-12-15: the cohort balance table.** The same two files, copied
+to the RTX 2080 SUPER under `<OASIS_ROOT>/metadata/` (inside the access-controlled
+OASIS tree), were also used by `scripts/cohort_balance.py` to report age and scanner by
+partition and label (`docs/data/cohort_balance.{md,csv}`, numbers only). Still not part
+of the training pipeline: no model reads them.
+
 ## OASIS-2
 
 | Field | Value |
