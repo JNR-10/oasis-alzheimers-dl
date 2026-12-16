@@ -3,6 +3,7 @@
 | Document | What it answers |
 |---|---|
 | [`../GLOSSARY.md`](../GLOSSARY.md) | What does this word mean here? |
+| [`final-report-draft.md`](final-report-draft.md) | What did the study find, and what remains to be reviewed? |
 | [`adr/`](adr/) | Why was it built this way? |
 | [`data/`](data/) | What data, obtained how, under what terms? |
 | [`protocol/`](protocol/) | What exactly will be run, and how is it judged? |
